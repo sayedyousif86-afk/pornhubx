@@ -524,77 +524,83 @@ export default function App() {
     setCheckoutOpen(true);
   };
 
-  // ── Header ───────────────────────────────────────────────────────────────
+  // ── Header (2 rows on mobile — no overlap) ───────────────────────────────
   const renderHeader = () => (
-    <View style={styles.header}>
-      <TouchableOpacity
-        style={styles.logoRow}
-        onPress={() => go('Home', '/')}
-        activeOpacity={0.85}
-      >
-        <View style={styles.logoMark}>
-          <Text style={styles.logoLetter}>PX</Text>
-        </View>
-        <Text style={styles.logoText}>PornhubX</Text>
-      </TouchableOpacity>
+    <View style={styles.headerWrap}>
+      {/* Row 1: Logo + auth */}
+      <View style={styles.headerTop}>
+        <TouchableOpacity
+          style={styles.logoRow}
+          onPress={() => go('Home', '/')}
+          activeOpacity={0.85}
+        >
+          <View style={styles.logoMark}>
+            <Text style={styles.logoLetter}>PX</Text>
+          </View>
+          <Text style={styles.logoText}>PornhubX</Text>
+        </TouchableOpacity>
 
-      <View style={styles.headerSearch}>
-        <Icon name="search" size={16} color={MUTED} />
-        <TextInput
-          style={styles.headerSearchInput}
-          placeholder="Search creators, videos, photos…"
-          placeholderTextColor={MUTED}
-          value={searchText}
-          onChangeText={setSearchText}
-          onSubmitEditing={() => go('Search', '/search')}
-          returnKeyType="search"
-        />
+        <View style={styles.headerActions}>
+          {user?.role === 'creator' || user?.role === 'admin' ? (
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => go('Dashboard', '/dashboard')}
+            >
+              <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => openAuth('creator')}
+            >
+              <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
+            </TouchableOpacity>
+          )}
+
+          {user ? (
+            <TouchableOpacity
+              style={styles.headerAvatarBtn}
+              onPress={() => go('Settings', '/settings')}
+            >
+              <Avatar
+                name={user.display_name || user.username}
+                uri={user.avatar_url}
+                size={32}
+              />
+            </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.headerTextBtn}
+                onPress={() => openAuth('login')}
+              >
+                <Text style={styles.headerTextBtnLabel}>Login</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.headerPrimaryBtn}
+                onPress={() => openAuth('register')}
+              >
+                <Text style={styles.headerPrimaryBtnLabel}>Sign up</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
       </View>
 
-      <View style={styles.headerActions}>
-        {user?.role === 'creator' || user?.role === 'admin' ? (
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => go('Dashboard', '/dashboard')}
-          >
-            <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => openAuth('creator')}
-          >
-            <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
-          </TouchableOpacity>
-        )}
-
-        {user ? (
-          <TouchableOpacity
-            style={styles.headerAvatarBtn}
-            onPress={() => go('Settings', '/settings')}
-          >
-            <Avatar
-              name={user.display_name || user.username}
-              uri={user.avatar_url}
-              size={32}
-            />
-          </TouchableOpacity>
-        ) : (
-          <>
-            <TouchableOpacity
-              style={styles.headerTextBtn}
-              onPress={() => openAuth('login')}
-            >
-              <Text style={styles.headerTextBtnLabel}>Login</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.headerPrimaryBtn}
-              onPress={() => openAuth('register')}
-            >
-              <Text style={styles.headerPrimaryBtnLabel}>Sign up</Text>
-            </TouchableOpacity>
-          </>
-        )}
+      {/* Row 2: Search full width */}
+      <View style={styles.headerSearchRow}>
+        <View style={styles.headerSearch}>
+          <Icon name="search" size={16} color={MUTED} />
+          <TextInput
+            style={styles.headerSearchInput}
+            placeholder="Search creators, videos, photos…"
+            placeholderTextColor={MUTED}
+            value={searchText}
+            onChangeText={setSearchText}
+            onSubmitEditing={() => go('Search', '/search')}
+            returnKeyType="search"
+          />
+        </View>
       </View>
     </View>
   );
@@ -1521,21 +1527,25 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
 
-  // Header
-  header: {
-    height: 56,
+  // Header (2 rows — no overlap on mobile)
+  headerWrap: {
+    backgroundColor: BLACK,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: BORDER,
+    paddingBottom: 8,
+  },
+  headerTop: {
+    height: 52,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: BORDER,
-    backgroundColor: BLACK,
-    gap: 10,
+    justifyContent: 'space-between',
   },
   logoRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 1,
   },
   logoMark: {
     width: 32,
@@ -1558,28 +1568,11 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     letterSpacing: 0.5,
   },
-  headerSearch: {
-    flex: 1,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: SURFACE,
-    borderWidth: 1,
-    borderColor: BORDER,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    gap: 8,
-  },
-  headerSearchInput: {
-    flex: 1,
-    color: TEXT,
-    fontSize: 13,
-    paddingVertical: 0,
-  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexShrink: 0,
   },
   headerIconBtn: {
     padding: 6,
@@ -1588,7 +1581,7 @@ const styles = StyleSheet.create({
     padding: 2,
   },
   headerTextBtn: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 6,
   },
   headerTextBtnLabel: {
@@ -1606,6 +1599,27 @@ const styles = StyleSheet.create({
     color: '#000',
     fontSize: 13,
     fontWeight: '800',
+  },
+  headerSearchRow: {
+    paddingHorizontal: 12,
+    paddingTop: 2,
+  },
+  headerSearch: {
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: SURFACE,
+    borderWidth: 1,
+    borderColor: BORDER,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  headerSearchInput: {
+    flex: 1,
+    color: TEXT,
+    fontSize: 14,
+    paddingVertical: 0,
   },
 
   // Main nav
