@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.vaypee.twa",
+      "sha256_cert_fingerprints": [
+        "87:75:C4:EC:AB:7C:03:25:73:E3:C7:00:57:E8:E6:45:29:63:70:94:90:E5:A2:09:BC:87:4E:17:3E:EF:CB:0A"
+      ]
+    }
+  }
+]
