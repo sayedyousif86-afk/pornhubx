@@ -1,6 +1,6 @@
 {
   "name": "pornhubx",
-  "main": "worker.js",
+  "main": "cf-worker/worker.js",
   "compatibility_date": "2026-12-23",
   "no_bundle": true,
   "assets": {
