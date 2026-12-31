@@ -1,4 +1,5 @@
-name = "vaypee"
+
+name = "pornhubx"
 main = "worker.js"
 compatibility_date = "2026-12-24"
 
@@ -7,5 +8,10 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pornhubx-db"
+database_id = "5855fd82-752b-4c1b-92c2-ecb4a2870773"
 
 # Trigger fresh deployment
