@@ -1,20 +1,43 @@
-import 'react-native-url-polyfill/auto';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = 'https://vcfcardtfcsgtkntlwnq.supabase.co';
+const API_BASE_URL = 'https://pornhubx.live';
 
-const SUPABASE_ANON_KEY = 'sb_publishable__PZyreLqYj9n6LuUnv9n3Q_i5nYoiLG';
-
-export const supabase = createClient(
-  SUPABASE_URL,
-  SUPABASE_ANON_KEY,
-  {
-    auth: {
-      storage: AsyncStorage,
-      autoRefreshToken: true,
-      persistSession: true,
-      detectSessionInUrl: false,
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
     },
+    ...(options.body !== undefined
+      ? { body: JSON.stringify(options.body) }
+      : {}),
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      data.error || data.message || `Request failed: ${response.status}`
+    );
   }
-);
+
+  return data;
+}
+
+export const api = {
+  health() {
+    return apiRequest('/api/health');
+  },
+
+  getProducts(limit = 20) {
+    return apiRequest(
+      `/api/products?limit=${encodeURIComponent(limit)}`
+    );
+  },
+
+  getCategories() {
+    return apiRequest('/api/categories');
+  },
+};
+
+export default api;
