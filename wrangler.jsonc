@@ -1,8 +1,8 @@
-
 {
   "name": "pornhubx",
   "main": "worker.js",
   "compatibility_date": "2026-12-23",
+  "no_bundle": true,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
