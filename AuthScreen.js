@@ -1,7 +1,7 @@
+
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -14,8 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { supabase } from './supabase';
 
-const REDIRECT_URL =
-  'https://zany-space-meme-5vpw4p4jrx5xh9vr-8081.app.github.dev';
+const REDIRECT_URL = 'https://pornhubx.live';
 
 export default function AuthScreen() {
   const [isLogin, setIsLogin] = useState(true);
@@ -75,7 +74,7 @@ export default function AuthScreen() {
         if (error) {
           showMessage('Login failed: ' + error.message);
         } else if (data.session) {
-          showMessage('Login successful. Loading VAYPEE...', 'success');
+          showMessage('Login successful. Loading PornhubX...', 'success');
         } else {
           showMessage('Login returned no active session.');
         }
@@ -111,16 +110,22 @@ export default function AuthScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.logoContainer}>
-          <Image
-            source={require('./public/vaypee-auth-logo.png')}
-            style={styles.logoImage}
-            resizeMode="contain"
-          />
-
-          <Text style={styles.logo}>VAYPEE</Text>
+          <View style={styles.brandRow}>
+            <Text style={styles.brandWhite}>PORN</Text>
+            <View style={styles.brandBadge}>
+              <Text style={styles.brandBadgeText}>HUB</Text>
+            </View>
+            <Text style={styles.brandWhite}>X</Text>
+          </View>
 
           <Text style={styles.tagline}>
-            The World in Motion
+            YOUR WORLD. YOUR CONTENT.
+          </Text>
+
+          <View style={styles.dividerLine} />
+
+          <Text style={styles.ageNotice}>
+            ADULTS 18+ ONLY
           </Text>
         </View>
 
@@ -130,15 +135,15 @@ export default function AuthScreen() {
               ? 'Reset password'
               : isLogin
               ? 'Welcome back'
-              : 'Create your account'}
+              : 'Join PornhubX'}
           </Text>
 
           <Text style={styles.subtitle}>
             {isForgot
               ? 'Enter your email address to receive a reset link.'
               : isLogin
-              ? 'Sign in to continue to VAYPEE.'
-              : 'Join the conversation and connect with the world.'}
+              ? 'Sign in to access your account.'
+              : 'Create your account and start building your creator profile.'}
           </Text>
 
           <Text style={styles.label}>EMAIL ADDRESS</Text>
@@ -146,7 +151,7 @@ export default function AuthScreen() {
           <TextInput
             style={styles.input}
             placeholder="Enter your email"
-            placeholderTextColor="#71767B"
+            placeholderTextColor="#777777"
             value={email}
             onChangeText={setEmail}
             keyboardType="email-address"
@@ -163,7 +168,7 @@ export default function AuthScreen() {
                 <TextInput
                   style={styles.passwordInput}
                   placeholder="Enter your password"
-                  placeholderTextColor="#71767B"
+                  placeholderTextColor="#777777"
                   value={password}
                   onChangeText={setPassword}
                   secureTextEntry={!showPassword}
@@ -189,7 +194,7 @@ export default function AuthScreen() {
                         : 'eye-outline'
                     }
                     size={21}
-                    color="#A7A7A7"
+                    color="#AAAAAA"
                   />
                 </TouchableOpacity>
               </View>
@@ -232,10 +237,10 @@ export default function AuthScreen() {
             ) : (
               <Text style={styles.primaryButtonText}>
                 {isForgot
-                  ? 'Send reset link'
+                  ? 'SEND RESET LINK'
                   : isLogin
-                  ? 'Sign In'
-                  : 'Create Account'}
+                  ? 'SIGN IN'
+                  : 'CREATE ACCOUNT'}
               </Text>
             )}
           </TouchableOpacity>
@@ -291,7 +296,11 @@ export default function AuthScreen() {
         </View>
 
         <Text style={styles.footer}>
-          © VAYPEE · Connect beyond boundaries
+          © {new Date().getFullYear()} PORNHUBX
+        </Text>
+
+        <Text style={styles.footerSub}>
+          Adults 18+ only. All rights reserved.
         </Text>
       </ScrollView>
     </SafeAreaView>
@@ -301,7 +310,7 @@ export default function AuthScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: '#080808',
   },
 
   container: {
@@ -313,46 +322,78 @@ const styles = StyleSheet.create({
 
   logoContainer: {
     alignItems: 'center',
-    marginBottom: 38,
+    marginBottom: 32,
   },
 
-  logoImage: {
-    width: 80,
-    height: 80,
-    marginBottom: 8,
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
-  logo: {
+  brandWhite: {
     color: '#FFFFFF',
-    fontSize: 38,
+    fontSize: 36,
     fontWeight: '900',
-    letterSpacing: 5,
+    letterSpacing: -1.5,
+  },
+
+  brandBadge: {
+    backgroundColor: '#FF9900',
+    borderRadius: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    marginHorizontal: 2,
+  },
+
+  brandBadgeText: {
+    color: '#000000',
+    fontSize: 30,
+    fontWeight: '900',
+    letterSpacing: -1,
   },
 
   tagline: {
-    color: '#71767B',
-    fontSize: 14,
-    marginTop: 9,
-    letterSpacing: 0.3,
+    color: '#AAAAAA',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 2,
+    marginTop: 13,
+  },
+
+  dividerLine: {
+    width: 48,
+    height: 3,
+    backgroundColor: '#FF9900',
+    borderRadius: 5,
+    marginTop: 19,
+  },
+
+  ageNotice: {
+    color: '#FF9900',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 2,
+    marginTop: 14,
   },
 
   card: {
-    backgroundColor: '#000000',
-    borderRadius: 18,
+    backgroundColor: '#111111',
+    borderRadius: 14,
     padding: 23,
     borderWidth: 1,
-    borderColor: '#2F3336',
+    borderColor: '#292929',
   },
 
   title: {
     color: '#FFFFFF',
     fontSize: 27,
-    fontWeight: '800',
+    fontWeight: '900',
     letterSpacing: -0.7,
   },
 
   subtitle: {
-    color: '#71767B',
+    color: '#999999',
     fontSize: 14,
     marginTop: 10,
     marginBottom: 30,
@@ -360,18 +401,18 @@ const styles = StyleSheet.create({
   },
 
   label: {
-    color: '#E7E9EA',
+    color: '#DDDDDD',
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '800',
     letterSpacing: 1,
     marginBottom: 9,
   },
 
   input: {
-    backgroundColor: '#16181C',
+    backgroundColor: '#080808',
     borderWidth: 1,
-    borderColor: '#333639',
-    borderRadius: 10,
+    borderColor: '#353535',
+    borderRadius: 8,
     paddingHorizontal: 15,
     paddingVertical: 16,
     color: '#FFFFFF',
@@ -382,10 +423,10 @@ const styles = StyleSheet.create({
   passwordContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#16181C',
+    backgroundColor: '#080808',
     borderWidth: 1,
-    borderColor: '#333639',
-    borderRadius: 10,
+    borderColor: '#353535',
+    borderRadius: 8,
     marginBottom: 20,
   },
 
@@ -403,9 +444,9 @@ const styles = StyleSheet.create({
   },
 
   primaryButton: {
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 16,
-    borderRadius: 30,
+    backgroundColor: '#FF9900',
+    paddingVertical: 17,
+    borderRadius: 8,
     alignItems: 'center',
     marginTop: 8,
   },
@@ -416,13 +457,14 @@ const styles = StyleSheet.create({
 
   primaryButtonText: {
     color: '#000000',
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 1,
   },
 
   messageBox: {
     padding: 13,
-    borderRadius: 10,
+    borderRadius: 8,
     marginBottom: 15,
     borderWidth: 1,
   },
@@ -456,9 +498,9 @@ const styles = StyleSheet.create({
   },
 
   linkText: {
-    color: '#FFFFFF',
+    color: '#FF9900',
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
   },
 
   switchButton: {
@@ -467,19 +509,28 @@ const styles = StyleSheet.create({
   },
 
   switchText: {
-    color: '#71767B',
+    color: '#999999',
     fontSize: 13,
   },
 
   highlight: {
-    color: '#FFFFFF',
-    fontWeight: '800',
+    color: '#FF9900',
+    fontWeight: '900',
   },
 
   footer: {
-    color: '#536471',
+    color: '#777777',
     textAlign: 'center',
-    marginTop: 32,
+    marginTop: 30,
     fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1,
+  },
+
+  footerSub: {
+    color: '#555555',
+    textAlign: 'center',
+    marginTop: 7,
+    fontSize: 10,
   },
 });
