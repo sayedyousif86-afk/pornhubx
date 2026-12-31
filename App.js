@@ -417,19 +417,34 @@ export default function App() {
 
   const scrollRef = useRef(null);
 
-  // ── Boot ─────────────────────────────────────────────────────────────────
+  // ── Boot: age + session restore ──────────────────────────────────────────
   useEffect(() => {
     setAgeConfirmedState(getAgeConfirmed());
     setAgeChecked(true);
+
+    // Restore login after refresh (token in localStorage via api.js)
+    (async () => {
+      try {
+        if (!api.me) return;
+        const data = await api.me();
+        if (data?.user) {
+          setUser(data.user);
+          setSession({ token: true, user_id: data.user.id });
+        }
+      } catch (_) {
+        // no token or expired — stay logged out
+      }
+    })();
   }, []);
 
-  // ── Public data load ─────────────────────────────────────────────────────
+  // ── Public data load (Phase 2: products + categories + creators) ─────────
   const loadPublicData = useCallback(async () => {
     setLoading(true);
     try {
-      const [prodRes, catRes] = await Promise.allSettled([
+      const [prodRes, catRes, creatorRes] = await Promise.allSettled([
         api.getProducts?.(40) ?? Promise.resolve({ products: [] }),
         api.getCategories?.() ?? Promise.resolve({ categories: [] }),
+        api.getCreators?.(40) ?? Promise.resolve({ creators: [] }),
       ]);
 
       if (prodRes.status === 'fulfilled') {
@@ -439,6 +454,10 @@ export default function App() {
       if (catRes.status === 'fulfilled') {
         const list = catRes.value?.categories || catRes.value || [];
         setCategories(Array.isArray(list) ? list : []);
+      }
+      if (creatorRes.status === 'fulfilled') {
+        const list = creatorRes.value?.creators || creatorRes.value || [];
+        setCreators(Array.isArray(list) ? list : []);
       }
     } catch (e) {
       console.log('loadPublicData', e?.message);
@@ -501,17 +520,30 @@ export default function App() {
     } catch (_) {}
   };
 
-  const openProduct = (product) => {
+  const openProduct = async (product) => {
     setSelectedProduct(product);
     go('Product', `/product/${product.id}`);
+    // Phase 2: refresh detail from API when available
+    try {
+      if (product?.id && api.getProduct) {
+        const data = await api.getProduct(product.id);
+        if (data?.product) setSelectedProduct(data.product);
+      }
+    } catch (_) {}
   };
 
-  const openCreator = (creator) => {
+  const openCreator = async (creator) => {
     setSelectedCreator(creator);
     go(
       'CreatorProfile',
       `/creator/${creator.username || creator.id}`
     );
+    try {
+      if (creator?.username && api.getCreator) {
+        const data = await api.getCreator(creator.username);
+        if (data?.creator) setSelectedCreator(data.creator);
+      }
+    } catch (_) {}
   };
 
   const startPurchase = (product) => {
