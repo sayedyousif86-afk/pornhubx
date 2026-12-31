@@ -1,4 +1,3 @@
-
 {
   "name": "pornhubx",
   "version": "1.0.0",
@@ -8,7 +7,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "build:web": "expo export --platform web && cp public/manifest.webmanifest dist/manifest.webmanifest && cp public/sw.js dist/sw.js && cp public/offline.html dist/offline.html && cp public/icon-192.png dist/icon-192.png && cp public/icon-512.png dist/icon-512.png && cp public/apple-touch-icon.png dist/apple-touch-icon.png && node -e \"const fs=require('fs');const p='dist/index.html';let s=fs.readFileSync(p,'utf8');s=s.replace('</head>','<link rel=\\\"manifest\\\" href=\\\"/manifest.webmanifest\\\"><meta name=\\\"theme-color\\\" content=\\\"#000000\\\"><meta name=\\\"mobile-web-app-capable\\\" content=\\\"yes\\\"><meta name=\\\"apple-mobile-web-app-capable\\\" content=\\\"yes\\\"><link rel=\\\"apple-touch-icon\\\" href=\\\"/apple-touch-icon.png\\\"></head>');s=s.replace('</body>','<script>if(\\\"serviceWorker\\\" in navigator){window.addEventListener(\\\"load\\\",()=>navigator.serviceWorker.register(\\\"/sw.js\\\").catch(console.error));}</script></body>');fs.writeFileSync(p,s);\""
+    "build:web": "expo export --platform web && cp public/manifest.webmanifest dist/manifest.webmanifest && cp public/sw.js dist/sw.js && cp public/offline.html dist/offline.html && cp public/icon-192.png dist/icon-192.png && cp public/icon-512.png dist/icon-512.png && (cp public/apple-touch-icon.png dist/apple-touch-icon.png 2>/dev/null || true) && node -e \"const fs=require('fs');const p='dist/index.html';let s=fs.readFileSync(p,'utf8');s=s.replace('</head>','<link rel=\\\"manifest\\\" href=\\\"/manifest.webmanifest\\\"><meta name=\\\"theme-color\\\" content=\\\"#000000\\\"><meta name=\\\"mobile-web-app-capable\\\" content=\\\"yes\\\"><meta name=\\\"apple-mobile-web-app-capable\\\" content=\\\"yes\\\"><link rel=\\\"apple-touch-icon\\\" href=\\\"/apple-touch-icon.png\\\"></head>');s=s.replace('</body>','<script>if(\\\"serviceWorker\\\" in navigator){window.addEventListener(\\\"load\\\",()=>navigator.serviceWorker.register(\\\"/sw.js\\\").catch(console.error));}</script></body>');fs.writeFileSync(p,s);\"",
+    "deploy": "npm run build:web && wrangler deploy"
   },
   "dependencies": {
     "@expo/metro-runtime": "^58.0.19",
