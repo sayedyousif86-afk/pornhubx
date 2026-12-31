@@ -1,13 +1,59 @@
+/**
+ * PornhubX API client — Cloudflare Worker backend
+ * Base: https://pornhubx.live
+ */
 
 const API_BASE_URL = 'https://pornhubx.live';
+const TOKEN_KEY = 'pornhubx_token';
+
+function getStoredToken() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(TOKEN_KEY) || null;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setStoredToken(token) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (token) localStorage.setItem(TOKEN_KEY, token);
+      else localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch (_) {}
+}
+
+let memoryToken = getStoredToken();
+
+export function getAuthToken() {
+  return memoryToken || getStoredToken();
+}
+
+export function setAuthToken(token) {
+  memoryToken = token || null;
+  setStoredToken(token);
+}
+
+export function clearAuthToken() {
+  memoryToken = null;
+  setStoredToken(null);
+}
 
 async function apiRequest(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+
+  const token = options.token !== undefined ? options.token : getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method || 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
+    headers,
     ...(options.body !== undefined
       ? { body: JSON.stringify(options.body) }
       : {}),
@@ -29,14 +75,67 @@ export const api = {
     return apiRequest('/api/health');
   },
 
+  async register({ email, username, display_name, password, role = 'customer' }) {
+    const data = await apiRequest('/api/auth/register', {
+      method: 'POST',
+      body: { email, username, display_name, password, role },
+      token: null,
+    });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
+
+  async login({ email, password }) {
+    const data = await apiRequest('/api/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      token: null,
+    });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
+
+  async logout() {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch (_) {}
+    clearAuthToken();
+    return { ok: true };
+  },
+
+  me() {
+    return apiRequest('/api/auth/me');
+  },
+
   getProducts(limit = 20) {
-    return apiRequest(
-      `/api/products?limit=${encodeURIComponent(limit)}`
-    );
+    return apiRequest(`/api/products?limit=${encodeURIComponent(limit)}`);
+  },
+
+  getProduct(id) {
+    return apiRequest(`/api/products/${encodeURIComponent(id)}`);
   },
 
   getCategories() {
     return apiRequest('/api/categories');
+  },
+
+  getCreators(limit = 20) {
+    return apiRequest(`/api/creators?limit=${encodeURIComponent(limit)}`);
+  },
+
+  getCreator(username) {
+    return apiRequest(`/api/creators/${encodeURIComponent(username)}`);
+  },
+
+  updateProfile(payload) {
+    return apiRequest('/api/me', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  getMyWallet() {
+    return apiRequest('/api/me/wallet');
   },
 };
 
