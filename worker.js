@@ -1,920 +1,2129 @@
 /**
- * PornhubX Cloudflare Worker
- * - Public SPA + SEO
- * - D1: products, categories, users, wallets
- * - Auth: register / login / me / logout
- * - Creator registration auto-creates a wallet row (address only; no private keys in D1)
+ * PornhubX — Adult Digital Content Marketplace
+ * Domain: pornhubx.live
+ * Design: Black + Orange (professional adult marketplace)
+ * Backend: Cloudflare Workers + D1 + R2 via ./api.js
+ *
+ * Rules enforced by this app:
+ * - First visit shows 18+ age confirmation (NOT forced login)
+ * - Public browsing without account
+ * - Auth only for purchase, messaging, following, favorites, creator dashboard
+ * - No Phantom / wallet-connect for customers
+ * - No internal customer wallets
  */
 
-const SITE_URL = "https://pornhubx.live";
-const SITE_NAME = "PornhubX";
-const HOME_TITLE = "PornhubX — Premium Creator Content";
-const HOME_DESCRIPTION =
-  "Discover creators, explore photos and videos, and access premium digital content on PornhubX.";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Dimensions,
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Modal,
+  Platform,
+  Pressable,
+  RefreshControl,
+  SafeAreaView,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import { VideoView, useVideoPlayer } from 'expo-video';
+import AuthScreen from './AuthScreen';
+import { api } from './api';
+
+const SCREEN_W = Dimensions.get('window').width;
+const SCREEN_H = Dimensions.get('window').height;
+
+// ─── Brand ───────────────────────────────────────────────────────────────────
+const ORANGE = '#FF6B00';
+const ORANGE_DIM = 'rgba(255,107,0,0.15)';
+const BLACK = '#0A0A0A';
+const SURFACE = '#121212';
+const CARD = '#1A1A1A';
+const BORDER = '#2A2A2A';
+const TEXT = '#FFFFFF';
+const MUTED = '#9CA3AF';
+const SUCCESS = '#22C55E';
+const DANGER = '#EF4444';
+const BLUE = '#1D9BF0'; // secondary accent for BRO / verification page
+
+const SHARE_ORIGIN = 'https://pornhubx.live';
+
+// ─── Theme ───────────────────────────────────────────────────────────────────
+const C = {
+  bg: BLACK,
+  surface: SURFACE,
+  card: CARD,
+  text: TEXT,
+  muted: MUTED,
+  border: BORDER,
+  accent: ORANGE,
+  accentDim: ORANGE_DIM,
+  blue: BLUE,
+  success: SUCCESS,
+  danger: DANGER,
+};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) =>
-    ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    })[char]
-  );
+function timeAgo(date) {
+  if (!date) return '';
+  const seconds = Math.floor((Date.now() - new Date(date).getTime()) / 1000);
+  if (seconds < 60) return 'now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d`;
+  return new Date(date).toLocaleDateString();
 }
 
-function jsonResponse(data, status = 200, method = "GET") {
-  return new Response(method === "HEAD" ? null : JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "Content-Type, Authorization",
-      "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
-    },
-  });
+function formatPrice(amount, currency = 'USD') {
+  const n = Number(amount) || 0;
+  if (currency === 'USD') return `$${n.toFixed(2)}`;
+  return `${n.toFixed(4)} ${currency}`;
 }
 
-function corsPreflight() {
-  return new Response(null, {
-    status: 204,
-    headers: {
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "Content-Type, Authorization",
-      "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
-      "access-control-max-age": "86400",
-    },
-  });
+function countLabel(value) {
+  if (!value) return '0';
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return String(value);
 }
 
-function id() {
-  return crypto.randomUUID();
-}
-
-function nowIso() {
-  return new Date().toISOString();
-}
-
-// ─── Password hashing (PBKDF2 via Web Crypto) ────────────────────────────────
-
-async function hashPassword(password, saltB64) {
-  const enc = new TextEncoder();
-  const salt = saltB64
-    ? Uint8Array.from(atob(saltB64), (c) => c.charCodeAt(0))
-    : crypto.getRandomValues(new Uint8Array(16));
-
-  const keyMaterial = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt,
-      iterations: 100000,
-      hash: "SHA-256",
-    },
-    keyMaterial,
-    256
-  );
-
-  const hash = btoa(String.fromCharCode(...new Uint8Array(bits)));
-  const saltOut = btoa(String.fromCharCode(...salt));
-  return `${saltOut}:${hash}`;
-}
-
-async function verifyPassword(password, stored) {
-  if (!stored || !stored.includes(":")) return false;
-  const [saltB64] = stored.split(":");
-  const attempt = await hashPassword(password, saltB64);
-  return attempt === stored;
-}
-
-// ─── Session tokens (HMAC-signed, no external deps) ──────────────────────────
-
-async function getJwtSecret(env) {
-  // Prefer env.JWT_SECRET (Wrangler secret). Fallback for early dev only.
-  return env.JWT_SECRET || "pornhubx-dev-secret-change-me";
-}
-
-async function signToken(payload, env) {
-  const secret = await getJwtSecret(env);
-  const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = btoa(JSON.stringify(payload));
-  const data = `${header}.${body}`;
-
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(data)
-  );
-  const sigB64 = btoa(String.fromCharCode(...new Uint8Array(sig)));
-  return `${data}.${sigB64}`;
-}
-
-async function verifyToken(token, env) {
+function setWebPath(path) {
+  if (typeof window === 'undefined' || !window.history?.pushState) return;
   try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const [header, body, sigB64] = parts;
-    const data = `${header}.${body}`;
-
-    const secret = await getJwtSecret(env);
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"]
-    );
-    const sig = Uint8Array.from(atob(sigB64), (c) => c.charCodeAt(0));
-    const ok = await crypto.subtle.verify(
-      "HMAC",
-      key,
-      sig,
-      new TextEncoder().encode(data)
-    );
-    if (!ok) return null;
-
-    const payload = JSON.parse(atob(body));
-    if (payload.exp && Date.now() / 1000 > payload.exp) return null;
-    return payload;
-  } catch (_) {
-    return null;
-  }
+    const next = path && path !== '/' ? path : '/';
+    if (window.location.pathname !== next) {
+      window.history.pushState({ pornhubx: true }, '', next);
+    }
+  } catch (_) {}
 }
 
-function getBearer(request) {
-  const h = request.headers.get("Authorization") || "";
-  const m = h.match(/^Bearer\s+(.+)$/i);
-  return m ? m[1].trim() : null;
-}
+// ─── Age gate storage ────────────────────────────────────────────────────────
+const AGE_KEY = 'pornhubx_age_confirmed';
 
-async function requireUser(request, env) {
-  const token = getBearer(request);
-  if (!token) return null;
-  const payload = await verifyToken(token, env);
-  if (!payload?.sub) return null;
-
-  const user = await env.DB.prepare(
-    `SELECT id, email, username, display_name, role, status, bio, avatar_url, cover_url,
-            plus_verified, bro_verified, created_at
-     FROM users WHERE id = ?`
-  )
-    .bind(payload.sub)
-    .first();
-
-  if (!user || user.status !== "active") return null;
-  return user;
-}
-
-function publicUser(row) {
-  if (!row) return null;
-  return {
-    id: row.id,
-    email: row.email,
-    username: row.username,
-    display_name: row.display_name,
-    role: row.role,
-    status: row.status,
-    bio: row.bio,
-    avatar_url: row.avatar_url,
-    cover_url: row.cover_url,
-    plus_verified: !!row.plus_verified,
-    bro_verified: !!row.bro_verified,
-    created_at: row.created_at,
-  };
-}
-
-// ─── Creator wallet (address only — NO private keys in D1) ───────────────────
-// Production: replace with a real custody / KMS provider.
-// Here we generate a deterministic-looking public address placeholder per user+chain.
-
-function generateCreatorWalletAddress(userId, blockchain = "SOL") {
-  // Not a real on-chain keypair. Placeholder address for dashboard display
-  // until a secure wallet infrastructure is connected.
-  const raw = `${userId}:${blockchain}:pornhubx-creator`;
-  let hash = 0;
-  for (let i = 0; i < raw.length; i++) {
-    hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
-  }
-  const hex = hash.toString(16).padStart(8, "0") + userId.replace(/-/g, "").slice(0, 24);
-
-  if (blockchain === "SOL") {
-    // Base58-ish placeholder (not a valid Solana key — replace with real generation)
-    return `PX${hex.slice(0, 40)}`;
-  }
-  if (blockchain === "ETH") {
-    return `0x${hex.slice(0, 40)}`;
-  }
-  return `${blockchain}_${hex.slice(0, 32)}`;
-}
-
-async function ensureCreatorWallet(env, userId) {
-  const existing = await env.DB.prepare(
-    `SELECT id, user_id, wallet_type, blockchain, wallet_address, status, created_at
-     FROM wallets WHERE user_id = ? AND wallet_type = 'creator' AND blockchain = 'SOL' LIMIT 1`
-  )
-    .bind(userId)
-    .first();
-
-  if (existing) return existing;
-
-  const walletId = id();
-  const address = generateCreatorWalletAddress(userId, "SOL");
-  const created = nowIso();
-
-  await env.DB.prepare(
-    `INSERT INTO wallets (id, user_id, wallet_type, blockchain, wallet_address, status, created_at)
-     VALUES (?, ?, 'creator', 'SOL', ?, 'active', ?)`
-  )
-    .bind(walletId, userId, address, created)
-    .run();
-
-  return {
-    id: walletId,
-    user_id: userId,
-    wallet_type: "creator",
-    blockchain: "SOL",
-    wallet_address: address,
-    status: "active",
-    created_at: created,
-  };
-}
-
-// ─── HTML pages (SEO / privacy / offline) ────────────────────────────────────
-
-function isSocialBot(request) {
-  const ua = request.headers.get("user-agent") || "";
-  return /facebookexternalhit|Facebot|Twitterbot|WhatsApp|LinkedInBot|Slackbot|TelegramBot|Discordbot|Pinterest|SkypeUriPreview/i.test(
-    ua
-  );
-}
-
-function isSearchBot(request) {
-  const ua = request.headers.get("user-agent") || "";
-  return /Googlebot|Google-InspectionTool|GoogleOther|Bingbot|BingPreview|DuckDuckBot|YandexBot|Baiduspider|Applebot|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-SearchBot|PerplexityBot|Bytespider|Meta-ExternalAgent|Meta-ExternalFetcher|Amazonbot|cohere-ai/i.test(
-    ua
-  );
-}
-
-function createHomePreview() {
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(HOME_TITLE)}</title>
-<meta name="description" content="${escapeHtml(HOME_DESCRIPTION)}">
-<link rel="canonical" href="${SITE_URL}/">
-<meta name="robots" content="index,follow">
-<meta name="theme-color" content="#000000">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="${SITE_NAME}">
-<meta property="og:title" content="${escapeHtml(HOME_TITLE)}">
-<meta property="og:description" content="${escapeHtml(HOME_DESCRIPTION)}">
-<meta property="og:url" content="${SITE_URL}/">
-<meta property="og:image" content="${SITE_URL}/og-image.png">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="${escapeHtml(HOME_TITLE)}">
-<meta name="twitter:description" content="${escapeHtml(HOME_DESCRIPTION)}">
-<meta name="twitter:image" content="${SITE_URL}/og-image.png">
-</head>
-<body>
-<h1>${SITE_NAME}</h1>
-<p>${escapeHtml(HOME_DESCRIPTION)}</p>
-<p>This platform is intended for adults aged 18 and over.</p>
-<a href="${SITE_URL}/">Visit PornhubX</a>
-</body>
-</html>`;
-
-  return new Response(html, {
-    status: 200,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "public, max-age=300",
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
-function createPrivacyPolicyPage() {
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#000000">
-<meta name="robots" content="index,follow">
-<title>Privacy Policy — PornhubX</title>
-<meta name="description" content="Learn how PornhubX processes and protects personal information.">
-<link rel="canonical" href="${SITE_URL}/privacy-policy">
-<style>
-* { box-sizing: border-box; }
-body { margin: 0; background: #000; color: #eee; font-family: Arial, Helvetica, sans-serif; line-height: 1.7; }
-header { background: #090909; border-bottom: 1px solid #292929; padding: 18px 22px; }
-.brand { max-width: 760px; margin: auto; color: #fff; font-size: 23px; font-weight: 800; }
-main { max-width: 760px; margin: auto; padding: 38px 22px 70px; }
-h1, h2 { color: #fff; }
-h1 { font-size: 32px; }
-h2 { font-size: 20px; margin-top: 32px; }
-p, li { color: #c4c4c4; font-size: 15px; }
-a { color: #ff8a32; }
-footer { border-top: 1px solid #292929; padding: 24px; text-align: center; color: #888; font-size: 13px; }
-</style>
-</head>
-<body>
-<header><div class="brand">PornhubX</div></header>
-<main>
-<h1>Privacy Policy</h1>
-<p>Last updated: December 31, 2026</p>
-<p>This Privacy Policy explains how PornhubX processes information when people visit or use the PornhubX website and services.</p>
-<h2>1. Age restriction</h2>
-<p>PornhubX is intended only for adults aged 18 or older, or the higher minimum age required by applicable law.</p>
-<h2>2. Information we process</h2>
-<ul>
-<li>Account information such as email, username and profile details.</li>
-<li>Content uploaded by creators.</li>
-<li>Purchases, subscriptions and transaction references.</li>
-<li>Creator earnings and payout records.</li>
-<li>Technical and security logs.</li>
-</ul>
-<h2>3. Contact</h2>
-<p>Use the support channel on the PornhubX website for privacy requests.</p>
-</main>
-<footer>© PornhubX. All rights reserved.</footer>
-</body>
-</html>`;
-
-  return new Response(html, {
-    status: 200,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "public, max-age=300",
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
-function createOfflinePage() {
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PornhubX — Offline</title>
-<style>
-body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; background:#000; color:#fff; font-family:Arial,sans-serif; text-align:center; }
-button { border:0; border-radius:24px; padding:14px 28px; background:#f97316; color:#fff; font-size:16px; font-weight:bold; }
-</style>
-</head>
-<body>
-<main>
-<h1>PornhubX</h1>
-<h2>You're offline</h2>
-<p>Reconnect and try again.</p>
-<button onclick="window.location.reload()">Try again</button>
-</main>
-</body>
-</html>`;
-
-  return new Response(html, {
-    status: 200,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-cache",
-    },
-  });
-}
-
-// ─── D1 queries ──────────────────────────────────────────────────────────────
-
-async function getDatabaseHealth(env) {
-  if (!env.DB) throw new Error("D1 binding DB is missing");
-  const result = await env.DB.prepare("SELECT 1 AS connected").first();
-  return result?.connected === 1;
-}
-
-async function getPublicProducts(env, url) {
-  const requestedLimit = Number(url.searchParams.get("limit") || 20);
-  const limit = Number.isFinite(requestedLimit)
-    ? Math.min(Math.max(Math.floor(requestedLimit), 1), 50)
-    : 20;
-
-  const result = await env.DB.prepare(
-    `
-    SELECT
-      p.id, p.creator_id, p.title, p.description, p.product_type,
-      p.price, p.currency, p.thumbnail_key, p.preview_key, p.visibility,
-      p.status, p.created_at,
-      u.username AS creator_username,
-      u.display_name AS creator_name
-    FROM products p
-    LEFT JOIN users u ON u.id = p.creator_id
-    WHERE p.status = 'active' AND p.visibility = 'public'
-    ORDER BY p.created_at DESC
-    LIMIT ?
-  `
-  )
-    .bind(limit)
-    .all();
-
-  return result.results || [];
-}
-
-async function getPublicProductById(env, productId) {
-  return env.DB.prepare(
-    `
-    SELECT
-      p.id, p.creator_id, p.title, p.description, p.product_type,
-      p.price, p.currency, p.thumbnail_key, p.preview_key, p.visibility,
-      p.status, p.created_at,
-      u.username AS creator_username,
-      u.display_name AS creator_name,
-      u.plus_verified AS creator_plus_verified,
-      u.bro_verified AS creator_bro_verified
-    FROM products p
-    LEFT JOIN users u ON u.id = p.creator_id
-    WHERE p.id = ? AND p.status = 'active'
-  `
-  )
-    .bind(productId)
-    .first();
-}
-
-async function getPublicCategories(env) {
-  const result = await env.DB.prepare(
-    `
-    SELECT id, name, slug, description, image_key
-    FROM categories
-    WHERE status = 'active'
-    ORDER BY sort_order ASC, name ASC
-  `
-  ).all();
-  return result.results || [];
-}
-
-async function getPublicCreators(env, limit = 20) {
-  const result = await env.DB.prepare(
-    `
-    SELECT id, username, display_name, bio, avatar_url, cover_url,
-           plus_verified, bro_verified, created_at
-    FROM users
-    WHERE role = 'creator' AND status = 'active'
-    ORDER BY created_at DESC
-    LIMIT ?
-  `
-  )
-    .bind(limit)
-    .all();
-  return result.results || [];
-}
-
-async function getCreatorByUsername(env, username) {
-  return env.DB.prepare(
-    `
-    SELECT id, username, display_name, bio, avatar_url, cover_url,
-           plus_verified, bro_verified, created_at, role, status
-    FROM users
-    WHERE username = ? AND role IN ('creator', 'admin') AND status = 'active'
-  `
-  )
-    .bind(username.toLowerCase())
-    .first();
-}
-
-// ─── Auth handlers ───────────────────────────────────────────────────────────
-
-async function handleRegister(request, env) {
-  if (!env.DB) return jsonResponse({ error: "Database unavailable" }, 500);
-
-  let body;
+function getAgeConfirmed() {
   try {
-    body = await request.json();
-  } catch (_) {
-    return jsonResponse({ error: "Invalid JSON body" }, 400);
-  }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(AGE_KEY) === '1';
+    }
+  } catch (_) {}
+  return false;
+}
 
-  const email = String(body.email || "")
-    .trim()
-    .toLowerCase();
-  const username = String(body.username || "")
-    .trim()
-    .toLowerCase();
-  const displayName = String(body.display_name || username).trim().slice(0, 40);
-  const password = String(body.password || "");
-  let role = String(body.role || "customer").toLowerCase();
+function setAgeConfirmed() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AGE_KEY, '1');
+    }
+  } catch (_) {}
+}
 
-  if (!["customer", "creator"].includes(role)) role = "customer";
+// ─── Small UI primitives ─────────────────────────────────────────────────────
+function Icon({ name, size = 22, color }) {
+  return <Ionicons name={name} size={size} color={color || C.text} />;
+}
 
-  if (!email || !email.includes("@")) {
-    return jsonResponse({ error: "Valid email is required" }, 400);
-  }
-  if (!username || username.length < 3 || username.length > 20) {
-    return jsonResponse({ error: "Username must be 3–20 characters" }, 400);
-  }
-  if (!/^[a-z0-9_]+$/.test(username)) {
-    return jsonResponse(
-      { error: "Username may only contain a-z, 0-9, underscore" },
-      400
+function Avatar({ name, size = 42, uri }) {
+  if (uri) {
+    return (
+      <Image
+        source={{ uri }}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: CARD,
+          borderWidth: 1,
+          borderColor: BORDER,
+        }}
+      />
     );
   }
-  if (password.length < 8) {
-    return jsonResponse({ error: "Password must be at least 8 characters" }, 400);
-  }
-
-  const existing = await env.DB.prepare(
-    `SELECT id FROM users WHERE email = ? OR username = ? LIMIT 1`
-  )
-    .bind(email, username)
-    .first();
-
-  if (existing) {
-    return jsonResponse({ error: "Email or username already registered" }, 409);
-  }
-
-  const userId = id();
-  const passwordHash = await hashPassword(password);
-  const created = nowIso();
-
-  await env.DB.prepare(
-    `
-    INSERT INTO users (
-      id, email, username, display_name, password_hash, role, status,
-      plus_verified, bro_verified, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, ?)
-  `
-  )
-    .bind(userId, email, username, displayName, passwordHash, role, created, created)
-    .run();
-
-  let wallet = null;
-  if (role === "creator") {
-    wallet = await ensureCreatorWallet(env, userId);
-  }
-
-  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30; // 30 days
-  const token = await signToken({ sub: userId, role, exp }, env);
-
-  const user = publicUser({
-    id: userId,
-    email,
-    username,
-    display_name: displayName,
-    role,
-    status: "active",
-    bio: null,
-    avatar_url: null,
-    cover_url: null,
-    plus_verified: 0,
-    bro_verified: 0,
-    created_at: created,
-  });
-
-  return jsonResponse({
-    token,
-    session: { token, user_id: userId },
-    user,
-    wallet: wallet
-      ? {
-          blockchain: wallet.blockchain,
-          wallet_address: wallet.wallet_address,
-          status: wallet.status,
-        }
-      : null,
-  });
-}
-
-async function handleLogin(request, env) {
-  if (!env.DB) return jsonResponse({ error: "Database unavailable" }, 500);
-
-  let body;
-  try {
-    body = await request.json();
-  } catch (_) {
-    return jsonResponse({ error: "Invalid JSON body" }, 400);
-  }
-
-  const email = String(body.email || "")
+  const initials = (name || 'P')
     .trim()
-    .toLowerCase();
-  const password = String(body.password || "");
-
-  if (!email || !password) {
-    return jsonResponse({ error: "Email and password are required" }, 400);
-  }
-
-  const row = await env.DB.prepare(
-    `SELECT * FROM users WHERE email = ? LIMIT 1`
-  )
-    .bind(email)
-    .first();
-
-  if (!row) {
-    return jsonResponse({ error: "Invalid email or password" }, 401);
-  }
-
-  const ok = await verifyPassword(password, row.password_hash);
-  if (!ok) {
-    return jsonResponse({ error: "Invalid email or password" }, 401);
-  }
-
-  if (row.status !== "active") {
-    return jsonResponse({ error: "Account is not active" }, 403);
-  }
-
-  // Ensure creator wallet exists (for older accounts)
-  let wallet = null;
-  if (row.role === "creator" || row.role === "admin") {
-    wallet = await ensureCreatorWallet(env, row.id);
-  }
-
-  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30;
-  const token = await signToken({ sub: row.id, role: row.role, exp }, env);
-
-  return jsonResponse({
-    token,
-    session: { token, user_id: row.id },
-    user: publicUser(row),
-    wallet: wallet
-      ? {
-          blockchain: wallet.blockchain,
-          wallet_address: wallet.wallet_address,
-          status: wallet.status,
-        }
-      : null,
-  });
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase();
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: '#2A1A0A',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: BORDER,
+      }}
+    >
+      <Text style={{ color: ORANGE, fontWeight: '800', fontSize: size * 0.34 }}>
+        {initials}
+      </Text>
+    </View>
+  );
 }
 
-async function handleMe(request, env) {
-  const user = await requireUser(request, env);
-  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-  return jsonResponse({ user: publicUser(user) });
+function Badge({ label, color = ORANGE }) {
+  return (
+    <View
+      style={{
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
+        backgroundColor: color === ORANGE ? ORANGE_DIM : 'rgba(29,155,240,0.15)',
+        borderWidth: 1,
+        borderColor: color === ORANGE ? 'rgba(255,107,0,0.35)' : 'rgba(29,155,240,0.35)',
+      }}
+    >
+      <Text style={{ color, fontSize: 10, fontWeight: '800', letterSpacing: 0.4 }}>
+        {label}
+      </Text>
+    </View>
+  );
 }
 
-async function handleLogout() {
-  // Stateless JWT — client discards token. Endpoint kept for API symmetry.
-  return jsonResponse({ ok: true });
+function PrimaryButton({ title, onPress, disabled, style, loading }) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      onPress={onPress}
+      disabled={disabled || loading}
+      style={[
+        styles.primaryBtn,
+        (disabled || loading) && { opacity: 0.5 },
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator color="#000" />
+      ) : (
+        <Text style={styles.primaryBtnText}>{title}</Text>
+      )}
+    </TouchableOpacity>
+  );
 }
 
-async function handleMyWallet(request, env) {
-  const user = await requireUser(request, env);
-  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-  if (user.role !== "creator" && user.role !== "admin") {
-    return jsonResponse({ error: "Creator account required" }, 403);
-  }
-
-  const wallet = await ensureCreatorWallet(env, user.id);
-  return jsonResponse({
-    wallet: {
-      blockchain: wallet.blockchain,
-      wallet_address: wallet.wallet_address,
-      status: wallet.status,
-      created_at: wallet.created_at,
-    },
-  });
+function OutlineButton({ title, onPress, style }) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      onPress={onPress}
+      style={[styles.outlineBtn, style]}
+    >
+      <Text style={styles.outlineBtnText}>{title}</Text>
+    </TouchableOpacity>
+  );
 }
 
-async function handleUpdateMe(request, env) {
-  const user = await requireUser(request, env);
-  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+// ─── Age Confirmation Screen ─────────────────────────────────────────────────
+function AgeGate({ onConfirm, onExit }) {
+  return (
+    <SafeAreaView style={styles.ageGate}>
+      <StatusBar barStyle="light-content" backgroundColor={BLACK} />
+      <View style={styles.ageGateInner}>
+        <View style={styles.logoMarkLarge}>
+          <Text style={styles.logoLetterLarge}>PX</Text>
+        </View>
+        <Text style={styles.ageTitle}>PornhubX</Text>
+        <Text style={styles.ageSubtitle}>Adult Digital Content Marketplace</Text>
 
-  let body;
-  try {
-    body = await request.json();
-  } catch (_) {
-    return jsonResponse({ error: "Invalid JSON body" }, 400);
-  }
+        <View style={styles.ageWarningBox}>
+          <Icon name="warning-outline" size={28} color={ORANGE} />
+          <Text style={styles.ageWarningTitle}>18+ Only</Text>
+          <Text style={styles.ageWarningText}>
+            This website contains adult content intended only for adults aged 18
+            or older (or the higher minimum age required by applicable law).
+            {'\n\n'}
+            By entering you confirm that you are of legal age and that you agree
+            to view adult material.
+          </Text>
+        </View>
 
-  const displayName =
-    body.display_name !== undefined
-      ? String(body.display_name).trim().slice(0, 40)
-      : user.display_name;
-  const bio =
-    body.bio !== undefined ? String(body.bio).trim().slice(0, 500) : user.bio;
-  const avatarUrl =
-    body.avatar_url !== undefined ? String(body.avatar_url).trim() : user.avatar_url;
-  const coverUrl =
-    body.cover_url !== undefined ? String(body.cover_url).trim() : user.cover_url;
-
-  await env.DB.prepare(
-    `
-    UPDATE users
-    SET display_name = ?, bio = ?, avatar_url = ?, cover_url = ?, updated_at = ?
-    WHERE id = ?
-  `
-  )
-    .bind(displayName, bio, avatarUrl, coverUrl, nowIso(), user.id)
-    .run();
-
-  const updated = await env.DB.prepare(`SELECT * FROM users WHERE id = ?`)
-    .bind(user.id)
-    .first();
-
-  return jsonResponse({ user: publicUser(updated) });
+        <PrimaryButton
+          title="I am 18 or older — Enter"
+          onPress={onConfirm}
+          style={{ width: '100%', marginTop: 28 }}
+        />
+        <OutlineButton
+          title="Exit"
+          onPress={onExit}
+          style={{ width: '100%', marginTop: 12 }}
+        />
+        <Text style={styles.ageLegal}>
+          Age confirmation is not a substitute for legally required age
+          assurance. PornhubX prohibits illegal, non-consensual, or underage
+          content.
+        </Text>
+      </View>
+    </SafeAreaView>
+  );
 }
 
-// ─── Main fetch ──────────────────────────────────────────────────────────────
+// ─── Product Card ────────────────────────────────────────────────────────────
+function ProductCard({ product, onPress }) {
+  const thumb =
+    product.thumbnail_url ||
+    product.preview_url ||
+    (product.thumbnail_key
+      ? `${SHARE_ORIGIN}/media/${product.thumbnail_key}`
+      : null);
 
-export default {
-  async fetch(request, env) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      onPress={() => onPress?.(product)}
+      style={styles.productCard}
+    >
+      <View style={styles.productThumbWrap}>
+        {thumb ? (
+          <Image source={{ uri: thumb }} style={styles.productThumb} />
+        ) : (
+          <View style={[styles.productThumb, styles.productThumbPlaceholder]}>
+            <Icon
+              name={
+                product.product_type === 'video'
+                  ? 'videocam'
+                  : product.product_type === 'photo' ||
+                    product.product_type === 'collection'
+                  ? 'images'
+                  : 'cube'
+              }
+              size={28}
+              color={MUTED}
+            />
+          </View>
+        )}
+        {product.product_type === 'video' && (
+          <View style={styles.playBadge}>
+            <Icon name="play" size={14} color="#fff" />
+          </View>
+        )}
+        <View style={styles.priceBadge}>
+          <Text style={styles.priceBadgeText}>
+            {formatPrice(product.price, product.currency)}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.productMeta}>
+        <Text numberOfLines={2} style={styles.productTitle}>
+          {product.title || 'Untitled'}
+        </Text>
+        <Text numberOfLines={1} style={styles.productCreator}>
+          {product.creator_username
+            ? `@${product.creator_username}`
+            : product.creator_name || 'Creator'}
+        </Text>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+// ─── Creator Card ────────────────────────────────────────────────────────────
+function CreatorCard({ creator, onPress }) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      onPress={() => onPress?.(creator)}
+      style={styles.creatorCard}
+    >
+      <Avatar
+        name={creator.display_name || creator.username}
+        uri={creator.avatar_url}
+        size={64}
+      />
+      <Text numberOfLines={1} style={styles.creatorName}>
+        {creator.display_name || creator.username}
+      </Text>
+      <Text numberOfLines={1} style={styles.creatorHandle}>
+        @{creator.username}
+      </Text>
+      <View style={styles.creatorBadges}>
+        {creator.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
+        {creator.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+// ─── Category Chip ───────────────────────────────────────────────────────────
+function CategoryChip({ item, selected, onPress }) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      onPress={() => onPress?.(item)}
+      style={[
+        styles.categoryChip,
+        selected && { backgroundColor: ORANGE, borderColor: ORANGE },
+      ]}
+    >
+      <Text
+        style={[
+          styles.categoryChipText,
+          selected && { color: '#000', fontWeight: '800' },
+        ]}
+      >
+        {item.name || item}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+// ─── Main App ────────────────────────────────────────────────────────────────
+export default function App() {
+  // ── Age gate ─────────────────────────────────────────────────────────────
+  const [ageConfirmed, setAgeConfirmedState] = useState(false);
+  const [ageChecked, setAgeChecked] = useState(false);
+
+  // ── Auth ─────────────────────────────────────────────────────────────────
+  const [session, setSession] = useState(null);
+  const [user, setUser] = useState(null);
+  const [authVisible, setAuthVisible] = useState(false);
+  const [authMode, setAuthMode] = useState('login'); // login | register | creator
+
+  // ── Navigation ───────────────────────────────────────────────────────────
+  const [screen, setScreen] = useState('Home');
+  // Home | Videos | Photos | Categories | Collections | Creators | Explore
+  // Premium | Membership | Verification | Product | CreatorProfile
+  // Dashboard | Library | Messages | Notifications | Settings | Admin | Search
+
+  // ── Data ─────────────────────────────────────────────────────────────────
+  const [products, setProducts] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [creators, setCreators] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [searchText, setSearchText] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [selectedCreator, setSelectedCreator] = useState(null);
+
+  // ── Checkout ─────────────────────────────────────────────────────────────
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [checkoutProduct, setCheckoutProduct] = useState(null);
+  const [checkoutNetwork, setCheckoutNetwork] = useState('SOL');
+  const [checkoutStatus, setCheckoutStatus] = useState('idle');
+  // idle | awaiting | detected | confirming | success | failed | expired
+
+  const scrollRef = useRef(null);
+
+  // ── Boot ─────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    setAgeConfirmedState(getAgeConfirmed());
+    setAgeChecked(true);
+  }, []);
+
+  // ── Public data load ─────────────────────────────────────────────────────
+  const loadPublicData = useCallback(async () => {
+    setLoading(true);
     try {
-      const url = new URL(request.url);
-      const method = request.method.toUpperCase();
+      const [prodRes, catRes] = await Promise.allSettled([
+        api.getProducts?.(40) ?? Promise.resolve({ products: [] }),
+        api.getCategories?.() ?? Promise.resolve({ categories: [] }),
+      ]);
 
-      if (method === "OPTIONS") {
-        return corsPreflight();
+      if (prodRes.status === 'fulfilled') {
+        const list = prodRes.value?.products || prodRes.value || [];
+        setProducts(Array.isArray(list) ? list : []);
       }
+      if (catRes.status === 'fulfilled') {
+        const list = catRes.value?.categories || catRes.value || [];
+        setCategories(Array.isArray(list) ? list : []);
+      }
+    } catch (e) {
+      console.log('loadPublicData', e?.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-      // ── Auth API ────────────────────────────────────────────────────────
-      if (url.pathname === "/api/auth/register" && method === "POST") {
-        return handleRegister(request, env);
-      }
-      if (url.pathname === "/api/auth/login" && method === "POST") {
-        return handleLogin(request, env);
-      }
-      if (url.pathname === "/api/auth/logout" && method === "POST") {
-        return handleLogout();
-      }
-      if (url.pathname === "/api/auth/me" && method === "GET") {
-        return handleMe(request, env);
-      }
-      if (url.pathname === "/api/me" && method === "PATCH") {
-        return handleUpdateMe(request, env);
-      }
-      if (url.pathname === "/api/me/wallet" && method === "GET") {
-        return handleMyWallet(request, env);
-      }
+  useEffect(() => {
+    if (ageConfirmed) loadPublicData();
+  }, [ageConfirmed, loadPublicData]);
 
-      // ── Public catalog API ──────────────────────────────────────────────
-      if (url.pathname === "/api/health" && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) {
-          return jsonResponse(
-            { status: "error", application: "PornhubX", database: "missing" },
-            500,
-            method
-          );
-        }
-        const connected = await getDatabaseHealth(env);
-        return jsonResponse(
-          {
-            status: "ok",
-            application: "PornhubX",
-            database: connected ? "connected" : "disconnected",
-          },
-          200,
-          method
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadPublicData();
+  };
+
+  // ── Age handlers ─────────────────────────────────────────────────────────
+  const handleAgeConfirm = () => {
+    setAgeConfirmed();
+    setAgeConfirmedState(true);
+  };
+
+  const handleAgeExit = () => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.location.href = 'https://www.google.com';
+    } else {
+      Alert.alert('Exit', 'You must be 18 or older to use PornhubX.');
+    }
+  };
+
+  // ── Auth helpers ─────────────────────────────────────────────────────────
+  const openAuth = (mode = 'login') => {
+    setAuthMode(mode);
+    setAuthVisible(true);
+  };
+
+  const handleAuthSuccess = (sessionData, userData) => {
+    setSession(sessionData);
+    setUser(userData);
+    setAuthVisible(false);
+  };
+
+  const handleLogout = async () => {
+    try {
+      if (api.logout) await api.logout();
+    } catch (_) {}
+    setSession(null);
+    setUser(null);
+    setScreen('Home');
+  };
+
+  // ── Navigation ───────────────────────────────────────────────────────────
+  const go = (next, path) => {
+    setScreen(next);
+    if (path) setWebPath(path);
+    try {
+      scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+    } catch (_) {}
+  };
+
+  const openProduct = (product) => {
+    setSelectedProduct(product);
+    go('Product', `/product/${product.id}`);
+  };
+
+  const openCreator = (creator) => {
+    setSelectedCreator(creator);
+    go(
+      'CreatorProfile',
+      `/creator/${creator.username || creator.id}`
+    );
+  };
+
+  const startPurchase = (product) => {
+    if (!session || !user) {
+      openAuth('login');
+      return;
+    }
+    setCheckoutProduct(product);
+    setCheckoutStatus('awaiting');
+    setCheckoutOpen(true);
+  };
+
+  // ── Header ───────────────────────────────────────────────────────────────
+  const renderHeader = () => (
+    <View style={styles.header}>
+      <TouchableOpacity
+        style={styles.logoRow}
+        onPress={() => go('Home', '/')}
+        activeOpacity={0.85}
+      >
+        <View style={styles.logoMark}>
+          <Text style={styles.logoLetter}>PX</Text>
+        </View>
+        <Text style={styles.logoText}>PornhubX</Text>
+      </TouchableOpacity>
+
+      <View style={styles.headerSearch}>
+        <Icon name="search" size={16} color={MUTED} />
+        <TextInput
+          style={styles.headerSearchInput}
+          placeholder="Search creators, videos, photos…"
+          placeholderTextColor={MUTED}
+          value={searchText}
+          onChangeText={setSearchText}
+          onSubmitEditing={() => go('Search', '/search')}
+          returnKeyType="search"
+        />
+      </View>
+
+      <View style={styles.headerActions}>
+        {user?.role === 'creator' || user?.role === 'admin' ? (
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => go('Dashboard', '/dashboard')}
+          >
+            <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => openAuth('creator')}
+          >
+            <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
+          </TouchableOpacity>
+        )}
+
+        {user ? (
+          <TouchableOpacity
+            style={styles.headerAvatarBtn}
+            onPress={() => go('Settings', '/settings')}
+          >
+            <Avatar
+              name={user.display_name || user.username}
+              uri={user.avatar_url}
+              size={32}
+            />
+          </TouchableOpacity>
+        ) : (
+          <>
+            <TouchableOpacity
+              style={styles.headerTextBtn}
+              onPress={() => openAuth('login')}
+            >
+              <Text style={styles.headerTextBtnLabel}>Login</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.headerPrimaryBtn}
+              onPress={() => openAuth('register')}
+            >
+              <Text style={styles.headerPrimaryBtnLabel}>Sign up</Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
+    </View>
+  );
+
+  // ── Main nav ─────────────────────────────────────────────────────────────
+  const NAV_ITEMS = [
+    { key: 'Home', label: 'Home', path: '/' },
+    { key: 'Videos', label: 'Videos', path: '/videos' },
+    { key: 'Photos', label: 'Photos', path: '/photos' },
+    { key: 'Categories', label: 'Categories', path: '/categories' },
+    { key: 'Collections', label: 'Collections', path: '/collections' },
+    { key: 'Creators', label: 'Creators', path: '/creators' },
+    { key: 'Explore', label: 'Explore', path: '/explore' },
+    { key: 'Premium', label: 'Premium', path: '/premium' },
+    { key: 'Membership', label: 'Membership', path: '/membership' },
+    { key: 'Verification', label: 'Verification', path: '/verification' },
+  ];
+
+  const renderMainNav = () => (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={styles.mainNav}
+      contentContainerStyle={styles.mainNavContent}
+    >
+      {NAV_ITEMS.map((item) => {
+        const active = screen === item.key;
+        return (
+          <TouchableOpacity
+            key={item.key}
+            style={[styles.navItem, active && styles.navItemActive]}
+            onPress={() => go(item.key, item.path)}
+          >
+            <Text style={[styles.navItemText, active && styles.navItemTextActive]}>
+              {item.label}
+            </Text>
+          </TouchableOpacity>
         );
-      }
+      })}
+    </ScrollView>
+  );
 
-      if (url.pathname === "/api/products" && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) return jsonResponse({ error: "D1 binding DB is missing" }, 500, method);
-        const products = await getPublicProducts(env, url);
-        return jsonResponse({ products, count: products.length }, 200, method);
-      }
+  // ── Homepage ─────────────────────────────────────────────────────────────
+  const renderHome = () => {
+    const videos = products.filter((p) => p.product_type === 'video');
+    const photos = products.filter(
+      (p) => p.product_type === 'photo' || p.product_type === 'collection'
+    );
+    const premium = products.filter(
+      (p) => p.visibility === 'premium' || p.product_type === 'bundle'
+    );
 
-      if (url.pathname.startsWith("/api/products/") && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) return jsonResponse({ error: "D1 binding DB is missing" }, 500, method);
-        const productId = decodeURIComponent(url.pathname.replace("/api/products/", ""));
-        const product = await getPublicProductById(env, productId);
-        if (!product) return jsonResponse({ error: "Product not found" }, 404, method);
-        return jsonResponse({ product }, 200, method);
-      }
+    return (
+      <View style={styles.page}>
+        {/* Hero */}
+        <View style={styles.hero}>
+          <Text style={styles.heroTitle}>Discover Creators</Text>
+          <Text style={styles.heroSubtitle}>
+            Photos, videos, collections & exclusive content. Pay with crypto.
+            Creators keep 80%.
+          </Text>
+          <View style={styles.heroActions}>
+            <PrimaryButton
+              title="Explore Content"
+              onPress={() => go('Explore', '/explore')}
+              style={{ flex: 1 }}
+            />
+            <OutlineButton
+              title="Become a Creator"
+              onPress={() => openAuth('creator')}
+              style={{ flex: 1 }}
+            />
+          </View>
+        </View>
 
-      if (url.pathname === "/api/categories" && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) return jsonResponse({ error: "D1 binding DB is missing" }, 500, method);
-        const categories = await getPublicCategories(env);
-        return jsonResponse({ categories, count: categories.length }, 200, method);
-      }
+        {/* Categories */}
+        {categories.length > 0 && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Categories</Text>
+              <TouchableOpacity onPress={() => go('Categories', '/categories')}>
+                <Text style={styles.sectionLink}>See all</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {categories.slice(0, 12).map((cat) => (
+                <CategoryChip
+                  key={cat.id || cat.slug || cat.name}
+                  item={cat}
+                  selected={selectedCategory?.id === cat.id}
+                  onPress={(c) => {
+                    setSelectedCategory(c);
+                    go('Categories', `/categories`);
+                  }}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        )}
 
-      if (url.pathname === "/api/creators" && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) return jsonResponse({ error: "D1 binding DB is missing" }, 500, method);
-        const limit = Math.min(Number(url.searchParams.get("limit") || 20), 50);
-        const creators = await getPublicCreators(env, limit);
-        return jsonResponse({ creators, count: creators.length }, 200, method);
-      }
+        {/* Latest uploads */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Latest Uploads</Text>
+            <TouchableOpacity onPress={() => go('Explore', '/explore')}>
+              <Text style={styles.sectionLink}>See all</Text>
+            </TouchableOpacity>
+          </View>
+          {loading && products.length === 0 ? (
+            <ActivityIndicator color={ORANGE} style={{ marginVertical: 24 }} />
+          ) : products.length === 0 ? (
+            <Text style={styles.emptyText}>
+              No public products yet. Creators can upload from the dashboard.
+            </Text>
+          ) : (
+            <View style={styles.productGrid}>
+              {products.slice(0, 8).map((p) => (
+                <ProductCard key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
+          )}
+        </View>
 
-      if (url.pathname.startsWith("/api/creators/") && (method === "GET" || method === "HEAD")) {
-        if (!env.DB) return jsonResponse({ error: "D1 binding DB is missing" }, 500, method);
-        const username = decodeURIComponent(url.pathname.replace("/api/creators/", ""));
-        const creator = await getCreatorByUsername(env, username);
-        if (!creator) return jsonResponse({ error: "Creator not found" }, 404, method);
-        return jsonResponse({ creator: publicUser(creator) }, 200, method);
-      }
+        {/* Videos */}
+        {videos.length > 0 && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Videos</Text>
+              <TouchableOpacity onPress={() => go('Videos', '/videos')}>
+                <Text style={styles.sectionLink}>See all</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.productGrid}>
+              {videos.slice(0, 4).map((p) => (
+                <ProductCard key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
+          </View>
+        )}
 
-      // Non-GET API → 405
-      if (url.pathname.startsWith("/api/")) {
-        return jsonResponse({ error: "Method not allowed" }, 405);
-      }
+        {/* Photos & collections */}
+        {photos.length > 0 && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Photos & Collections</Text>
+              <TouchableOpacity onPress={() => go('Photos', '/photos')}>
+                <Text style={styles.sectionLink}>See all</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.productGrid}>
+              {photos.slice(0, 4).map((p) => (
+                <ProductCard key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
+          </View>
+        )}
 
-      // ── Static / SPA (requires ASSETS binding) ──────────────────────────
-      if (!env.ASSETS) {
-        return new Response("ASSETS binding missing", { status: 500 });
-      }
+        {/* Premium */}
+        {premium.length > 0 && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Premium</Text>
+              <TouchableOpacity onPress={() => go('Premium', '/premium')}>
+                <Text style={styles.sectionLink}>See all</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.productGrid}>
+              {premium.slice(0, 4).map((p) => (
+                <ProductCard key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
+          </View>
+        )}
 
-      if (url.pathname === "/privacy-policy" || url.pathname === "/privacy-policy/") {
-        const policy = createPrivacyPolicyPage();
-        return new Response(method === "HEAD" ? null : policy.body, {
-          status: policy.status,
-          headers: policy.headers,
-        });
-      }
+        {/* CTA for creators */}
+        <View style={styles.ctaBox}>
+          <Text style={styles.ctaTitle}>Sell your content</Text>
+          <Text style={styles.ctaText}>
+            Register as a creator, upload photos & videos, set your price.
+            PornhubX takes 20%. You receive 80% automatically in crypto.
+          </Text>
+          <PrimaryButton
+            title="Start selling"
+            onPress={() => openAuth('creator')}
+            style={{ marginTop: 16 }}
+          />
+        </View>
+      </View>
+    );
+  };
 
-      if (url.pathname === "/manifest.webmanifest") {
-        const response = await env.ASSETS.fetch(request);
-        if (!response.ok) return response;
-        const headers = new Headers(response.headers);
-        headers.set("content-type", "application/manifest+json; charset=utf-8");
-        headers.set("cache-control", "no-cache");
-        return new Response(method === "HEAD" ? null : response.body, {
-          status: response.status,
-          headers,
-        });
-      }
+  // ── Filtered lists ───────────────────────────────────────────────────────
+  const renderProductList = (filterFn, title) => {
+    const list = products.filter(filterFn);
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>{title}</Text>
+        {loading && list.length === 0 ? (
+          <ActivityIndicator color={ORANGE} style={{ marginTop: 40 }} />
+        ) : list.length === 0 ? (
+          <Text style={styles.emptyText}>No items found.</Text>
+        ) : (
+          <View style={styles.productGrid}>
+            {list.map((p) => (
+              <ProductCard key={p.id} product={p} onPress={openProduct} />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
 
-      if (url.pathname === "/sw.js") {
-        const response = await env.ASSETS.fetch(request);
-        if (!response.ok) return response;
-        const headers = new Headers(response.headers);
-        headers.set("content-type", "application/javascript; charset=utf-8");
-        headers.set("cache-control", "no-cache");
-        headers.set("service-worker-allowed", "/");
-        return new Response(method === "HEAD" ? null : response.body, {
-          status: response.status,
-          headers,
-        });
-      }
-
-      if (url.pathname === "/offline.html") {
-        const offline = createOfflinePage();
-        return new Response(method === "HEAD" ? null : offline.body, {
-          status: offline.status,
-          headers: offline.headers,
-        });
-      }
-
-      if (
-        (isSocialBot(request) || isSearchBot(request)) &&
-        (url.pathname === "/" || url.pathname === "/index.html")
-      ) {
-        const preview = createHomePreview();
-        return new Response(method === "HEAD" ? null : preview.body, {
-          status: preview.status,
-          headers: preview.headers,
-        });
-      }
-
-      const isAppRoute = !url.pathname.includes(".") || url.pathname.endsWith("/");
-      if (isAppRoute && (method === "GET" || method === "HEAD")) {
-        const indexUrl = new URL("/index.html", url.origin);
-        const response = await env.ASSETS.fetch(
-          new Request(indexUrl, { method: "GET", headers: request.headers })
-        );
-        if (response.ok) {
-          const headers = new Headers(response.headers);
-          headers.set("content-type", "text/html; charset=utf-8");
-          headers.set("cache-control", "no-cache");
-          return new Response(method === "HEAD" ? null : response.body, {
-            status: 200,
-            headers,
-          });
-        }
-      }
-
-      return env.ASSETS.fetch(request);
-    } catch (error) {
-      return new Response(
-        JSON.stringify({
-          error: "Worker request failed",
-          message: error.message,
-        }),
-        {
-          status: 500,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            "x-content-type-options": "nosniff",
-            "access-control-allow-origin": "*",
-          },
-        }
+  // ── Product detail ───────────────────────────────────────────────────────
+  const renderProduct = () => {
+    const p = selectedProduct;
+    if (!p) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.emptyText}>Product not found.</Text>
+          <OutlineButton title="Back" onPress={() => go('Home', '/')} />
+        </View>
       );
     }
+
+    const thumb =
+      p.thumbnail_url ||
+      p.preview_url ||
+      (p.thumbnail_key ? `${SHARE_ORIGIN}/media/${p.thumbnail_key}` : null);
+
+    return (
+      <View style={styles.page}>
+        <TouchableOpacity
+          style={styles.backRow}
+          onPress={() => go('Home', '/')}
+        >
+          <Icon name="arrow-back" size={20} color={TEXT} />
+          <Text style={styles.backText}>Back</Text>
+        </TouchableOpacity>
+
+        <View style={styles.productDetailMedia}>
+          {thumb ? (
+            <Image source={{ uri: thumb }} style={styles.productDetailImage} />
+          ) : (
+            <View style={[styles.productDetailImage, styles.productThumbPlaceholder]}>
+              <Icon name="image-outline" size={48} color={MUTED} />
+            </View>
+          )}
+        </View>
+
+        <Text style={styles.productDetailTitle}>{p.title}</Text>
+        <TouchableOpacity
+          onPress={() =>
+            openCreator({
+              id: p.creator_id,
+              username: p.creator_username,
+              display_name: p.creator_name,
+            })
+          }
+        >
+          <Text style={styles.productDetailCreator}>
+            by @{p.creator_username || p.creator_name || 'creator'}
+          </Text>
+        </TouchableOpacity>
+
+        <View style={styles.productDetailMeta}>
+          <Badge
+            label={(p.product_type || 'content').toUpperCase()}
+            color={ORANGE}
+          />
+          <Text style={styles.productDetailPrice}>
+            {formatPrice(p.price, p.currency)}
+          </Text>
+        </View>
+
+        {p.description ? (
+          <Text style={styles.productDetailDesc}>{p.description}</Text>
+        ) : null}
+
+        <PrimaryButton
+          title={`Buy — ${formatPrice(p.price, p.currency)}`}
+          onPress={() => startPurchase(p)}
+          style={{ marginTop: 20 }}
+        />
+        <Text style={styles.checkoutHint}>
+          Pay with SOL, USDT, USDC, ETH or BTC. No wallet connection required.
+          You keep access after payment is verified on-chain.
+        </Text>
+      </View>
+    );
+  };
+
+  // ── Creator profile (public) ─────────────────────────────────────────────
+  const renderCreatorProfile = () => {
+    const c = selectedCreator;
+    if (!c) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.emptyText}>Creator not found.</Text>
+        </View>
+      );
+    }
+    const creatorProducts = products.filter(
+      (p) => p.creator_id === c.id || p.creator_username === c.username
+    );
+
+    return (
+      <View style={styles.page}>
+        <TouchableOpacity
+          style={styles.backRow}
+          onPress={() => go('Creators', '/creators')}
+        >
+          <Icon name="arrow-back" size={20} color={TEXT} />
+          <Text style={styles.backText}>Back</Text>
+        </TouchableOpacity>
+
+        <View style={styles.creatorProfileHeader}>
+          <Avatar
+            name={c.display_name || c.username}
+            uri={c.avatar_url}
+            size={88}
+          />
+          <Text style={styles.creatorProfileName}>
+            {c.display_name || c.username}
+          </Text>
+          <Text style={styles.creatorProfileHandle}>@{c.username}</Text>
+          <View style={[styles.creatorBadges, { marginTop: 10 }]}>
+            {c.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
+            {c.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
+          </View>
+          {c.bio ? (
+            <Text style={styles.creatorProfileBio}>{c.bio}</Text>
+          ) : null}
+          {session ? (
+            <OutlineButton
+              title="Follow"
+              onPress={() =>
+                Alert.alert('Follow', 'Follow will be available after auth API is connected.')
+              }
+              style={{ marginTop: 16, minWidth: 120 }}
+            />
+          ) : (
+            <OutlineButton
+              title="Follow"
+              onPress={() => openAuth('login')}
+              style={{ marginTop: 16, minWidth: 120 }}
+            />
+          )}
+        </View>
+
+        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>Content</Text>
+        {creatorProducts.length === 0 ? (
+          <Text style={styles.emptyText}>No public content yet.</Text>
+        ) : (
+          <View style={styles.productGrid}>
+            {creatorProducts.map((p) => (
+              <ProductCard key={p.id} product={p} onPress={openProduct} />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  // ── Verification page (orange + blue) ────────────────────────────────────
+  const renderVerification = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Verification</Text>
+      <Text style={styles.pageSubtitle}>
+        Stand out with PLUS or BRO verification. Badges appear on your profile
+        after payment and eligibility checks are complete.
+      </Text>
+
+      <View style={styles.verifyGrid}>
+        <View style={[styles.verifyCard, { borderColor: 'rgba(255,107,0,0.5)' }]}>
+          <Text style={[styles.verifyPlan, { color: ORANGE }]}>PLUS</Text>
+          <Text style={styles.verifyPrice}>Verification plan</Text>
+          <Text style={styles.verifyDesc}>
+            Orange PLUS badge on your profile and next to your username.
+            Eligibility and identity checks required before the badge is granted.
+          </Text>
+          <PrimaryButton
+            title="Get PLUS"
+            onPress={() => {
+              if (!session) openAuth('login');
+              else
+                Alert.alert(
+                  'PLUS',
+                  'PLUS verification checkout will use the live payment API.'
+                );
+            }}
+            style={{ marginTop: 16 }}
+          />
+        </View>
+
+        <View style={[styles.verifyCard, { borderColor: 'rgba(29,155,240,0.5)' }]}>
+          <Text style={[styles.verifyPlan, { color: BLUE }]}>BRO</Text>
+          <Text style={styles.verifyPrice}>Verification plan</Text>
+          <Text style={styles.verifyDesc}>
+            Blue BRO badge on your profile and next to your username.
+            Eligibility and identity checks required before the badge is granted.
+          </Text>
+          <TouchableOpacity
+            style={[styles.primaryBtn, { backgroundColor: BLUE, marginTop: 16 }]}
+            onPress={() => {
+              if (!session) openAuth('login');
+              else
+                Alert.alert(
+                  'BRO',
+                  'BRO verification checkout will use the live payment API.'
+                );
+            }}
+          >
+            <Text style={[styles.primaryBtnText, { color: '#fff' }]}>Get BRO</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <Text style={[styles.ageLegal, { marginTop: 20 }]}>
+        Verification is never granted by simply clicking a button. Payment,
+        eligibility, and required checks must complete first. The backend
+        controls verification status.
+      </Text>
+    </View>
+  );
+
+  // ── Membership ───────────────────────────────────────────────────────────
+  const renderMembership = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Membership</Text>
+      <Text style={styles.pageSubtitle}>
+        Optional platform memberships. Separate from PLUS / BRO verification.
+      </Text>
+
+      <View style={styles.verifyGrid}>
+        <View style={styles.verifyCard}>
+          <Text style={[styles.verifyPlan, { color: ORANGE }]}>Plus</Text>
+          <Text style={styles.verifyPrice}>$15 / year</Text>
+          <Text style={styles.verifyDesc}>
+            Membership badge and enhanced account features. Does not automatically
+            grant PLUS verification.
+          </Text>
+          <PrimaryButton
+            title="Subscribe — $15/yr"
+            onPress={() => {
+              if (!session) openAuth('login');
+              else
+                Alert.alert(
+                  'Membership',
+                  'Membership checkout will use the live crypto payment flow.'
+                );
+            }}
+            style={{ marginTop: 16 }}
+          />
+        </View>
+
+        <View style={styles.verifyCard}>
+          <Text style={[styles.verifyPlan, { color: BLUE }]}>Pro</Text>
+          <Text style={styles.verifyPrice}>$25 / year</Text>
+          <Text style={styles.verifyDesc}>
+            Pro membership badge and additional discovery features. Does not
+            automatically grant BRO verification.
+          </Text>
+          <TouchableOpacity
+            style={[styles.primaryBtn, { backgroundColor: BLUE, marginTop: 16 }]}
+            onPress={() => {
+              if (!session) openAuth('login');
+              else
+                Alert.alert(
+                  'Membership',
+                  'Membership checkout will use the live crypto payment flow.'
+                );
+            }}
+          >
+            <Text style={[styles.primaryBtnText, { color: '#fff' }]}>
+              Subscribe — $25/yr
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+
+  // ── Creator dashboard (scaffold) ─────────────────────────────────────────
+  const renderDashboard = () => {
+    if (!user || (user.role !== 'creator' && user.role !== 'admin')) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Creator Dashboard</Text>
+          <Text style={styles.emptyText}>
+            Register as a creator to access your dashboard, upload content, and
+            receive automatic crypto payouts (80%).
+          </Text>
+          <PrimaryButton
+            title="Register as Creator"
+            onPress={() => openAuth('creator')}
+            style={{ marginTop: 20 }}
+          />
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>Creator Dashboard</Text>
+        <Text style={styles.pageSubtitle}>
+          Welcome, {user.display_name || user.username}. Your individual creator
+          wallet is generated automatically on registration.
+        </Text>
+
+        <View style={styles.dashGrid}>
+          {[
+            { label: 'Overview', icon: 'grid-outline', screen: 'Dashboard' },
+            { label: 'Upload', icon: 'cloud-upload-outline', screen: 'Dashboard' },
+            { label: 'My Products', icon: 'albums-outline', screen: 'Dashboard' },
+            { label: 'Sales', icon: 'cart-outline', screen: 'Dashboard' },
+            { label: 'Earnings', icon: 'cash-outline', screen: 'Dashboard' },
+            { label: 'Wallet', icon: 'wallet-outline', screen: 'Dashboard' },
+            { label: 'Verification', icon: 'shield-checkmark-outline', screen: 'Verification' },
+            { label: 'Settings', icon: 'settings-outline', screen: 'Settings' },
+          ].map((item) => (
+            <TouchableOpacity
+              key={item.label}
+              style={styles.dashTile}
+              onPress={() => go(item.screen)}
+            >
+              <Icon name={item.icon} size={24} color={ORANGE} />
+              <Text style={styles.dashTileLabel}>{item.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <Text style={[styles.sectionTitle, { marginTop: 28 }]}>
+          Upload (coming next)
+        </Text>
+        <Text style={styles.emptyText}>
+          Photo, video, collection and bundle upload will connect to Cloudflare
+          R2 and the products table. Private keys never leave the secure wallet
+          infrastructure.
+        </Text>
+      </View>
+    );
+  };
+
+  // ── Categories page ──────────────────────────────────────────────────────
+  const renderCategories = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Categories</Text>
+      {categories.length === 0 ? (
+        <Text style={styles.emptyText}>
+          Categories will appear from the D1 database once seeded.
+        </Text>
+      ) : (
+        <View style={styles.categoryList}>
+          {categories.map((cat) => (
+            <TouchableOpacity
+              key={cat.id || cat.slug}
+              style={styles.categoryRow}
+              onPress={() => {
+                setSelectedCategory(cat);
+              }}
+            >
+              <Text style={styles.categoryRowName}>{cat.name}</Text>
+              {cat.description ? (
+                <Text numberOfLines={1} style={styles.categoryRowDesc}>
+                  {cat.description}
+                </Text>
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
+  // ── Creators page ────────────────────────────────────────────────────────
+  const renderCreators = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Creators</Text>
+      <Text style={styles.pageSubtitle}>
+        Public creator profiles. Follow requires an account.
+      </Text>
+      {creators.length === 0 ? (
+        <Text style={styles.emptyText}>
+          Creator directory will load from the users / creator_profiles tables.
+        </Text>
+      ) : (
+        <View style={styles.creatorGrid}>
+          {creators.map((c) => (
+            <CreatorCard key={c.id} creator={c} onPress={openCreator} />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
+  // ── Checkout modal ───────────────────────────────────────────────────────
+  const PLATFORM_ADDRESSES = {
+    SOL: 'FrJz8aMQtC3NhVXghz7tsbbauTiM2ocWLb7PiwwCHhLn',
+    ETH: '0x28f9BD71bA97ca92588d7233F4425314c80E8975',
+    BTC: 'bc1qjthlw4vx7tgu6fqujcqss2d9q8ww3fk065e7e4',
+    USDC: 'DLczbio67kAGDpAeYungr7vcvZaTiJb272DkT9fg5geV',
+    USDT: 'DLczbio67kAGDpAeYungr7vcvZaTiJb272DkT9fg5geV',
+  };
+
+  const renderCheckout = () => {
+    if (!checkoutOpen || !checkoutProduct) return null;
+    const addr = PLATFORM_ADDRESSES[checkoutNetwork] || PLATFORM_ADDRESSES.SOL;
+    const amount = checkoutProduct.price;
+
+    return (
+      <Modal visible animationType="slide" transparent>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.checkoutSheet}>
+            <View style={styles.checkoutHeader}>
+              <Text style={styles.checkoutTitle}>Checkout</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setCheckoutOpen(false);
+                  setCheckoutStatus('idle');
+                }}
+              >
+                <Icon name="close" size={24} color={TEXT} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.checkoutProductTitle}>
+              {checkoutProduct.title}
+            </Text>
+            <Text style={styles.checkoutAmount}>
+              {formatPrice(amount, checkoutProduct.currency)}
+            </Text>
+
+            <Text style={styles.checkoutLabel}>Pay with</Text>
+            <View style={styles.networkRow}>
+              {['SOL', 'USDC', 'USDT', 'ETH', 'BTC'].map((n) => (
+                <TouchableOpacity
+                  key={n}
+                  style={[
+                    styles.networkChip,
+                    checkoutNetwork === n && styles.networkChipActive,
+                  ]}
+                  onPress={() => setCheckoutNetwork(n)}
+                >
+                  <Text
+                    style={[
+                      styles.networkChipText,
+                      checkoutNetwork === n && { color: '#000', fontWeight: '800' },
+                    ]}
+                  >
+                    {n}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.checkoutLabel}>Send exact amount to</Text>
+            <View style={styles.addressBox}>
+              <Text selectable style={styles.addressText}>
+                {addr}
+              </Text>
+            </View>
+            <Text style={styles.checkoutHint}>
+              Pay from any external wallet or exchange. Do not connect Phantom
+              to PornhubX. Payment is credited only after on-chain verification.
+              80% goes to the creator wallet automatically; 20% is platform
+              commission.
+            </Text>
+
+            <Text style={styles.checkoutStatus}>
+              Status:{' '}
+              <Text style={{ color: ORANGE, fontWeight: '700' }}>
+                {checkoutStatus === 'awaiting'
+                  ? 'Awaiting payment'
+                  : checkoutStatus}
+              </Text>
+            </Text>
+
+            <PrimaryButton
+              title="I have sent the payment"
+              onPress={() =>
+                Alert.alert(
+                  'Verification',
+                  'The backend will monitor the chain for the correct amount, address, network and confirmations. Do not mark payments successful from the client.'
+                )
+              }
+              style={{ marginTop: 16 }}
+            />
+            <OutlineButton
+              title="Cancel"
+              onPress={() => {
+                setCheckoutOpen(false);
+                setCheckoutStatus('idle');
+              }}
+              style={{ marginTop: 10 }}
+            />
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  // ── Screen router ────────────────────────────────────────────────────────
+  const renderScreen = () => {
+    switch (screen) {
+      case 'Home':
+        return renderHome();
+      case 'Videos':
+        return renderProductList(
+          (p) => p.product_type === 'video',
+          'Videos'
+        );
+      case 'Photos':
+        return renderProductList(
+          (p) =>
+            p.product_type === 'photo' || p.product_type === 'collection',
+          'Photos & Collections'
+        );
+      case 'Collections':
+        return renderProductList(
+          (p) => p.product_type === 'collection' || p.product_type === 'bundle',
+          'Collections & Bundles'
+        );
+      case 'Premium':
+        return renderProductList(
+          (p) => p.visibility === 'premium' || p.product_type === 'bundle',
+          'Premium'
+        );
+      case 'Categories':
+        return renderCategories();
+      case 'Creators':
+        return renderCreators();
+      case 'Explore':
+        return renderProductList(() => true, 'Explore');
+      case 'Product':
+        return renderProduct();
+      case 'CreatorProfile':
+        return renderCreatorProfile();
+      case 'Verification':
+        return renderVerification();
+      case 'Membership':
+        return renderMembership();
+      case 'Dashboard':
+        return renderDashboard();
+      case 'Search':
+        return (
+          <View style={styles.page}>
+            <Text style={styles.pageTitle}>Search</Text>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Creators, videos, photos, collections…"
+              placeholderTextColor={MUTED}
+              value={searchText}
+              onChangeText={setSearchText}
+              autoFocus
+            />
+            <Text style={styles.emptyText}>
+              Results will query D1 products, creators and categories.
+            </Text>
+          </View>
+        );
+      case 'Settings':
+        return (
+          <View style={styles.page}>
+            <Text style={styles.pageTitle}>Account</Text>
+            {user ? (
+              <>
+                <Text style={styles.pageSubtitle}>
+                  Signed in as @{user.username || user.email}
+                </Text>
+                <PrimaryButton title="Log out" onPress={handleLogout} />
+              </>
+            ) : (
+              <>
+                <Text style={styles.emptyText}>You are browsing as a guest.</Text>
+                <PrimaryButton
+                  title="Log in"
+                  onPress={() => openAuth('login')}
+                  style={{ marginTop: 12 }}
+                />
+              </>
+            )}
+          </View>
+        );
+      default:
+        return renderHome();
+    }
+  };
+
+  // ── Boot gate ────────────────────────────────────────────────────────────
+  if (!ageChecked) {
+    return (
+      <View style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator color={ORANGE} size="large" />
+      </View>
+    );
+  }
+
+  if (!ageConfirmed) {
+    return <AgeGate onConfirm={handleAgeConfirm} onExit={handleAgeExit} />;
+  }
+
+  // ── Auth overlay (does NOT block public browsing) ────────────────────────
+  if (authVisible) {
+    return (
+      <AuthScreen
+        mode={authMode}
+        onSuccess={handleAuthSuccess}
+        onClose={() => setAuthVisible(false)}
+        onSwitchMode={setAuthMode}
+      />
+    );
+  }
+
+  // ── Main shell ───────────────────────────────────────────────────────────
+  return (
+    <SafeAreaView style={styles.safe}>
+      <StatusBar barStyle="light-content" backgroundColor={BLACK} />
+      {renderHeader()}
+      {renderMainNav()}
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={{ paddingBottom: 40 }}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={ORANGE}
+              colors={[ORANGE]}
+            />
+          }
+        >
+          {renderScreen()}
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {renderCheckout()}
+    </SafeAreaView>
+  );
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+const styles = StyleSheet.create({
+  safe: {
+    flex: 1,
+    backgroundColor: BLACK,
   },
-};
+  scroll: {
+    flex: 1,
+  },
+
+  // Age gate
+  ageGate: {
+    flex: 1,
+    backgroundColor: BLACK,
+    justifyContent: 'center',
+  },
+  ageGateInner: {
+    paddingHorizontal: 28,
+    alignItems: 'center',
+  },
+  logoMarkLarge: {
+    width: 72,
+    height: 72,
+    borderRadius: 18,
+    backgroundColor: '#1A1008',
+    borderWidth: 2,
+    borderColor: ORANGE,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  logoLetterLarge: {
+    color: ORANGE,
+    fontSize: 28,
+    fontWeight: '900',
+    letterSpacing: 1,
+  },
+  ageTitle: {
+    color: TEXT,
+    fontSize: 28,
+    fontWeight: '900',
+    letterSpacing: 1,
+  },
+  ageSubtitle: {
+    color: MUTED,
+    fontSize: 14,
+    marginTop: 6,
+    marginBottom: 28,
+  },
+  ageWarningBox: {
+    width: '100%',
+    backgroundColor: SURFACE,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 20,
+    alignItems: 'center',
+  },
+  ageWarningTitle: {
+    color: ORANGE,
+    fontSize: 18,
+    fontWeight: '800',
+    marginTop: 10,
+  },
+  ageWarningText: {
+    color: MUTED,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 10,
+  },
+  ageLegal: {
+    color: '#6B7280',
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: 'center',
+    marginTop: 20,
+  },
+
+  // Header
+  header: {
+    height: 56,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: BORDER,
+    backgroundColor: BLACK,
+    gap: 10,
+  },
+  logoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  logoMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#1A1008',
+    borderWidth: 1.5,
+    borderColor: ORANGE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoLetter: {
+    color: ORANGE,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  logoText: {
+    color: TEXT,
+    fontSize: 16,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  headerSearch: {
+    flex: 1,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: SURFACE,
+    borderWidth: 1,
+    borderColor: BORDER,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  headerSearchInput: {
+    flex: 1,
+    color: TEXT,
+    fontSize: 13,
+    paddingVertical: 0,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerIconBtn: {
+    padding: 6,
+  },
+  headerAvatarBtn: {
+    padding: 2,
+  },
+  headerTextBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  headerTextBtnLabel: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  headerPrimaryBtn: {
+    backgroundColor: ORANGE,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  headerPrimaryBtnLabel: {
+    color: '#000',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
+  // Main nav
+  mainNav: {
+    maxHeight: 44,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: BORDER,
+    backgroundColor: BLACK,
+  },
+  mainNavContent: {
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    gap: 4,
+  },
+  navItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  navItemActive: {
+    borderBottomWidth: 2,
+    borderBottomColor: ORANGE,
+  },
+  navItemText: {
+    color: MUTED,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  navItemTextActive: {
+    color: ORANGE,
+    fontWeight: '800',
+  },
+
+  // Page
+  page: {
+    padding: 16,
+  },
+  pageTitle: {
+    color: TEXT,
+    fontSize: 24,
+    fontWeight: '900',
+    marginBottom: 6,
+  },
+  pageSubtitle: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  emptyText: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 12,
+  },
+  backRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 16,
+  },
+  backText: {
+    color: TEXT,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
+  // Buttons
+  primaryBtn: {
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: ORANGE,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  primaryBtnText: {
+    color: '#000',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  outlineBtn: {
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 1.5,
+    borderColor: BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  outlineBtnText: {
+    color: TEXT,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
+  // Hero
+  hero: {
+    backgroundColor: SURFACE,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 20,
+    marginBottom: 24,
+  },
+  heroTitle: {
+    color: TEXT,
+    fontSize: 26,
+    fontWeight: '900',
+  },
+  heroSubtitle: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 8,
+  },
+  heroActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+
+  // Sections
+  section: {
+    marginBottom: 28,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    color: TEXT,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  sectionLink: {
+    color: ORANGE,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // Product grid
+  productGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  productCard: {
+    width: (SCREEN_W - 44) / 2,
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    overflow: 'hidden',
+  },
+  productThumbWrap: {
+    width: '100%',
+    aspectRatio: 1,
+    backgroundColor: SURFACE,
+    position: 'relative',
+  },
+  productThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  productThumbPlaceholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playBadge: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  priceBadge: {
+    position: 'absolute',
+    left: 8,
+    top: 8,
+    backgroundColor: ORANGE,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  priceBadgeText: {
+    color: '#000',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  productMeta: {
+    padding: 10,
+  },
+  productTitle: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  productCreator: {
+    color: MUTED,
+    fontSize: 11,
+    marginTop: 4,
+  },
+
+  // Product detail
+  productDetailMedia: {
+    width: '100%',
+    aspectRatio: 16 / 10,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: SURFACE,
+    marginBottom: 16,
+  },
+  productDetailImage: {
+    width: '100%',
+    height: '100%',
+  },
+  productDetailTitle: {
+    color: TEXT,
+    fontSize: 22,
+    fontWeight: '900',
+  },
+  productDetailCreator: {
+    color: ORANGE,
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  productDetailMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 12,
+  },
+  productDetailPrice: {
+    color: TEXT,
+    fontSize: 20,
+    fontWeight: '900',
+  },
+  productDetailDesc: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 14,
+  },
+  checkoutHint: {
+    color: '#6B7280',
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 12,
+  },
+
+  // Categories
+  categoryChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: SURFACE,
+    marginRight: 8,
+  },
+  categoryChipText: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  categoryList: {
+    gap: 8,
+  },
+  categoryRow: {
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 14,
+  },
+  categoryRowName: {
+    color: TEXT,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  categoryRowDesc: {
+    color: MUTED,
+    fontSize: 12,
+    marginTop: 4,
+  },
+
+  // Creators
+  creatorGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  creatorCard: {
+    width: (SCREEN_W - 56) / 3,
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 12,
+    alignItems: 'center',
+  },
+  creatorName: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  creatorHandle: {
+    color: MUTED,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  creatorBadges: {
+    flexDirection: 'row',
+    gap: 4,
+    marginTop: 6,
+  },
+  creatorProfileHeader: {
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  creatorProfileName: {
+    color: TEXT,
+    fontSize: 22,
+    fontWeight: '900',
+    marginTop: 12,
+  },
+  creatorProfileHandle: {
+    color: MUTED,
+    fontSize: 14,
+    marginTop: 4,
+  },
+  creatorProfileBio: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 12,
+    paddingHorizontal: 20,
+  },
+
+  // Verification / Membership
+  verifyGrid: {
+    gap: 14,
+  },
+  verifyCard: {
+    backgroundColor: CARD,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: BORDER,
+    padding: 20,
+  },
+  verifyPlan: {
+    fontSize: 22,
+    fontWeight: '900',
+    letterSpacing: 1,
+  },
+  verifyPrice: {
+    color: TEXT,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  verifyDesc: {
+    color: MUTED,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 10,
+  },
+
+  // Dashboard
+  dashGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 8,
+  },
+  dashTile: {
+    width: (SCREEN_W - 52) / 2,
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 16,
+    alignItems: 'center',
+    gap: 8,
+  },
+  dashTileLabel: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // CTA
+  ctaBox: {
+    backgroundColor: SURFACE,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 20,
+    marginTop: 8,
+    marginBottom: 20,
+  },
+  ctaTitle: {
+    color: TEXT,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  ctaText: {
+    color: MUTED,
+    fontSize: 13,
+    lineHeight: 20,
+    marginTop: 8,
+  },
+
+  // Search
+  searchInput: {
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: SURFACE,
+    paddingHorizontal: 14,
+    color: TEXT,
+    fontSize: 15,
+    marginBottom: 16,
+  },
+
+  // Checkout modal
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'flex-end',
+  },
+  checkoutSheet: {
+    backgroundColor: SURFACE,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 36,
+    borderTopWidth: 1,
+    borderColor: BORDER,
+  },
+  checkoutHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  checkoutTitle: {
+    color: TEXT,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  checkoutProductTitle: {
+    color: MUTED,
+    fontSize: 14,
+  },
+  checkoutAmount: {
+    color: TEXT,
+    fontSize: 28,
+    fontWeight: '900',
+    marginTop: 4,
+    marginBottom: 16,
+  },
+  checkoutLabel: {
+    color: MUTED,
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 8,
+    marginTop: 8,
+  },
+  networkRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  networkChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: CARD,
+  },
+  networkChipActive: {
+    backgroundColor: ORANGE,
+    borderColor: ORANGE,
+  },
+  networkChipText: {
+    color: TEXT,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  addressBox: {
+    backgroundColor: CARD,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 12,
+  },
+  addressText: {
+    color: TEXT,
+    fontSize: 12,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  checkoutStatus: {
+    color: MUTED,
+    fontSize: 13,
+    marginTop: 14,
+  },
+});
