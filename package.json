@@ -1,6 +1,6 @@
 
 {
-  "name": "vaypee",
+  "name": "pornhubx",
   "version": "1.0.0",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
@@ -14,7 +14,6 @@
     "@expo/metro-runtime": "^58.0.19",
     "@expo/vector-icons": "15.0.3",
     "@react-native-async-storage/async-storage": "2.2.0",
-    "@supabase/supabase-js": "^2.57.0",
     "expo": "~54.0.0",
     "expo-font": "~14.0.12",
     "expo-image-picker": "~17.0.11",
@@ -25,7 +24,6 @@
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
     "react-native-web": "~0.21.0",
-    "react-native-svg": "15.12.1",
-    "react-native-url-polyfill": "^2.0.0"
+    "react-native-svg": "15.12.1"
   }
 }
