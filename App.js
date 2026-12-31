@@ -1116,66 +1116,6 @@ export default function App() {
   );
 
   // ── Creator dashboard (scaffold) ─────────────────────────────────────────
-  const renderDashboard = () => {
-    if (!user || (user.role !== 'creator' && user.role !== 'admin')) {
-      return (
-        <View style={styles.page}>
-          <Text style={styles.pageTitle}>Creator Dashboard</Text>
-          <Text style={styles.emptyText}>
-            Register as a creator to access your dashboard, upload content, and
-            receive automatic crypto payouts (80%).
-          </Text>
-          <PrimaryButton
-            title="Register as Creator"
-            onPress={() => openAuth('creator')}
-            style={{ marginTop: 20 }}
-          />
-        </View>
-      );
-    }
-
-    return (
-      <View style={styles.page}>
-        <Text style={styles.pageTitle}>Creator Dashboard</Text>
-        <Text style={styles.pageSubtitle}>
-          Welcome, {user.display_name || user.username}. Your individual creator
-          wallet is generated automatically on registration.
-        </Text>
-
-        <View style={styles.dashGrid}>
-          {[
-            { label: 'Overview', icon: 'grid-outline', screen: 'Dashboard' },
-            { label: 'Upload', icon: 'cloud-upload-outline', screen: 'Dashboard' },
-            { label: 'My Products', icon: 'albums-outline', screen: 'Dashboard' },
-            { label: 'Sales', icon: 'cart-outline', screen: 'Dashboard' },
-            { label: 'Earnings', icon: 'cash-outline', screen: 'Dashboard' },
-            { label: 'Wallet', icon: 'wallet-outline', screen: 'Dashboard' },
-            { label: 'Verification', icon: 'shield-checkmark-outline', screen: 'Verification' },
-            { label: 'Settings', icon: 'settings-outline', screen: 'Settings' },
-          ].map((item) => (
-            <TouchableOpacity
-              key={item.label}
-              style={styles.dashTile}
-              onPress={() => go(item.screen)}
-            >
-              <Icon name={item.icon} size={24} color={ORANGE} />
-              <Text style={styles.dashTileLabel}>{item.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <Text style={[styles.sectionTitle, { marginTop: 28 }]}>
-          Upload (coming next)
-        </Text>
-        <Text style={styles.emptyText}>
-          Photo, video, collection and bundle upload will connect to Cloudflare
-          R2 and the products table. Private keys never leave the secure wallet
-          infrastructure.
-        </Text>
-      </View>
-    );
-  };
-
   // ── Categories page ──────────────────────────────────────────────────────
   const renderCategories = () => (
     <View style={styles.page}>
@@ -1227,6 +1167,252 @@ export default function App() {
       )}
     </View>
   );
+
+
+  // ── Account page (avatar top-right) ──────────────────────────────────────
+  const renderAccount = () => {
+    if (!user) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Account</Text>
+          <Text style={styles.emptyText}>You are browsing as a guest.</Text>
+          <PrimaryButton
+            title="Log in"
+            onPress={() => openAuth('login')}
+            style={{ marginTop: 12 }}
+          />
+          <OutlineButton
+            title="Create account"
+            onPress={() => openAuth('register')}
+            style={{ marginTop: 10 }}
+          />
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>Account</Text>
+        <View style={styles.accountCard}>
+          <Avatar
+            name={user.display_name || user.username}
+            uri={user.avatar_url}
+            size={72}
+          />
+          <Text style={styles.accountName}>
+            {user.display_name || user.username}
+          </Text>
+          <Text style={styles.accountHandle}>@{user.username}</Text>
+          <Text style={styles.accountMeta}>{user.email}</Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            {user.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
+            {user.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
+            <Badge
+              label={(user.role || 'customer').toUpperCase()}
+              color={user.role === 'creator' ? ORANGE : MUTED}
+            />
+          </View>
+        </View>
+
+        {(user.role === 'creator' || user.role === 'admin') && (
+          <PrimaryButton
+            title="Creator dashboard"
+            onPress={() => go('Dashboard', '/dashboard')}
+            style={{ marginTop: 16 }}
+          />
+        )}
+
+        <OutlineButton
+          title="Membership"
+          onPress={() => go('Membership', '/membership')}
+          style={{ marginTop: 10 }}
+        />
+        <OutlineButton
+          title="Verification"
+          onPress={() => go('Verification', '/verification')}
+          style={{ marginTop: 10 }}
+        />
+
+        <PrimaryButton
+          title="Log out"
+          onPress={handleLogout}
+          style={{ marginTop: 24, backgroundColor: '#3F1D1D' }}
+        />
+      </View>
+    );
+  };
+
+  // ── Phase 3: Creator dashboard + create product ──────────────────────────
+  const [dashTitle, setDashTitle] = useState('');
+  const [dashPrice, setDashPrice] = useState('9.99');
+  const [dashType, setDashType] = useState('photo');
+  const [dashDesc, setDashDesc] = useState('');
+  const [dashSaving, setDashSaving] = useState(false);
+  const [myProducts, setMyProducts] = useState([]);
+  const [dashMsg, setDashMsg] = useState('');
+
+  const loadMyProducts = useCallback(async () => {
+    try {
+      if (!api.getMyProducts) return;
+      const data = await api.getMyProducts();
+      setMyProducts(data?.products || []);
+    } catch (e) {
+      console.log('myProducts', e?.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (screen === 'Dashboard' && user && (user.role === 'creator' || user.role === 'admin')) {
+      loadMyProducts();
+    }
+  }, [screen, user, loadMyProducts]);
+
+  const handleCreateProduct = async () => {
+    setDashMsg('');
+    const title = dashTitle.trim();
+    const price = Number(dashPrice);
+    if (!title) {
+      setDashMsg('Title is required.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      setDashMsg('Enter a valid price.');
+      return;
+    }
+    setDashSaving(true);
+    try {
+      if (!api.createProduct) {
+        throw new Error('Upload API not available. Update api.js and Worker.');
+      }
+      const data = await api.createProduct({
+        title,
+        description: dashDesc.trim(),
+        product_type: dashType,
+        price,
+        currency: 'USD',
+        visibility: 'public',
+        status: 'active',
+      });
+      setDashMsg('Product created. Media upload (R2) comes next — listing is live with placeholder.');
+      setDashTitle('');
+      setDashDesc('');
+      setDashPrice('9.99');
+      await loadMyProducts();
+      await loadPublicData();
+      if (data?.product) {
+        // stay on dashboard
+      }
+    } catch (e) {
+      setDashMsg(e?.message || 'Could not create product.');
+    } finally {
+      setDashSaving(false);
+    }
+  };
+
+  const renderDashboard = () => {
+    if (!user || (user.role !== 'creator' && user.role !== 'admin')) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Creator dashboard</Text>
+          <Text style={styles.emptyText}>
+            Creator account required. Register as a creator to upload and sell.
+          </Text>
+          <PrimaryButton
+            title="Become a Creator"
+            onPress={() => openAuth('creator')}
+            style={{ marginTop: 16 }}
+          />
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>Creator dashboard</Text>
+        <Text style={styles.pageSubtitle}>
+          @{user.username} · Create a listing. Full R2 media upload is Phase 3b.
+        </Text>
+
+        <View style={styles.dashForm}>
+          <Text style={styles.dashLabel}>Title</Text>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Product title"
+            placeholderTextColor={MUTED}
+            value={dashTitle}
+            onChangeText={setDashTitle}
+          />
+
+          <Text style={styles.dashLabel}>Type</Text>
+          <View style={styles.networkRow}>
+            {['photo', 'video', 'collection', 'bundle'].map((t) => (
+              <TouchableOpacity
+                key={t}
+                style={[
+                  styles.networkChip,
+                  dashType === t && styles.networkChipActive,
+                ]}
+                onPress={() => setDashType(t)}
+              >
+                <Text
+                  style={[
+                    styles.networkChipText,
+                    dashType === t && { color: '#000', fontWeight: '800' },
+                  ]}
+                >
+                  {t}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={styles.dashLabel}>Price (USD)</Text>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="9.99"
+            placeholderTextColor={MUTED}
+            value={dashPrice}
+            onChangeText={setDashPrice}
+            keyboardType="decimal-pad"
+          />
+
+          <Text style={styles.dashLabel}>Description</Text>
+          <TextInput
+            style={[styles.searchInput, { height: 90, textAlignVertical: 'top' }]}
+            placeholder="Describe your content"
+            placeholderTextColor={MUTED}
+            value={dashDesc}
+            onChangeText={setDashDesc}
+            multiline
+          />
+
+          {dashMsg ? (
+            <Text style={{ color: dashMsg.includes('created') ? SUCCESS : DANGER, marginBottom: 10 }}>
+              {dashMsg}
+            </Text>
+          ) : null}
+
+          <PrimaryButton
+            title="Create product"
+            onPress={handleCreateProduct}
+            loading={dashSaving}
+          />
+        </View>
+
+        <Text style={[styles.sectionTitle, { marginTop: 28 }]}>My products</Text>
+        {myProducts.length === 0 ? (
+          <Text style={styles.emptyText}>No products yet.</Text>
+        ) : (
+          <View style={styles.productGrid}>
+            {myProducts.map((p) => (
+              <ProductCard key={p.id} product={p} onPress={openProduct} />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
+
 
   // ── Checkout modal ───────────────────────────────────────────────────────
   const PLATFORM_ADDRESSES = {
@@ -1394,28 +1580,8 @@ export default function App() {
           </View>
         );
       case 'Settings':
-        return (
-          <View style={styles.page}>
-            <Text style={styles.pageTitle}>Account</Text>
-            {user ? (
-              <>
-                <Text style={styles.pageSubtitle}>
-                  Signed in as @{user.username || user.email}
-                </Text>
-                <PrimaryButton title="Log out" onPress={handleLogout} />
-              </>
-            ) : (
-              <>
-                <Text style={styles.emptyText}>You are browsing as a guest.</Text>
-                <PrimaryButton
-                  title="Log in"
-                  onPress={() => openAuth('login')}
-                  style={{ marginTop: 12 }}
-                />
-              </>
-            )}
-          </View>
-        );
+      case 'Account':
+        return renderAccount();
       default:
         return renderHome();
     }
@@ -2051,6 +2217,47 @@ const styles = StyleSheet.create({
     color: TEXT,
     fontSize: 13,
     fontWeight: '700',
+  },
+
+  // Account
+  accountCard: {
+    backgroundColor: CARD,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 20,
+    alignItems: 'center',
+  },
+  accountName: {
+    color: TEXT,
+    fontSize: 20,
+    fontWeight: '900',
+    marginTop: 12,
+  },
+  accountHandle: {
+    color: ORANGE,
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  accountMeta: {
+    color: MUTED,
+    fontSize: 13,
+    marginTop: 6,
+  },
+  dashForm: {
+    backgroundColor: SURFACE,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 16,
+  },
+  dashLabel: {
+    color: MUTED,
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+    marginTop: 4,
   },
 
   // CTA
