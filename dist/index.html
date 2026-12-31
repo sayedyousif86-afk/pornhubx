@@ -1,0 +1,117 @@
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, shrink-to-fit=no"
+    />
+
+    <title>VAYPEE — The World in Motion</title>
+
+    <meta
+      name="description"
+      content="VAYPEE — The World in Motion. Discover, connect, share ideas, and be part of a world that never stands still."
+    />
+
+    <meta name="theme-color" content="#080A10" />
+    <meta name="application-name" content="VAYPEE" />
+
+    <!-- VAYPEE Android / PWA Manifest -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+
+    <!-- iPhone / Safari Support -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="VAYPEE" />
+
+    <!-- VAYPEE Browser Icons -->
+    <link rel="icon" href="/favicon.ico?v=5" sizes="any" />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="512x512"
+      href="/favicon.png?v=5"
+    />
+    <link
+      rel="shortcut icon"
+      type="image/png"
+      href="/favicon.png?v=5"
+    />
+
+    <!-- Dedicated iPhone / Safari Icon -->
+    <link
+      rel="apple-touch-icon"
+      type="image/png"
+      sizes="512x512"
+      href="/apple-touch-icon.png?v=5"
+    />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VAYPEE" />
+    <meta property="og:title" content="VAYPEE — The World in Motion" />
+    <meta
+      property="og:description"
+      content="Discover, connect, and share. VAYPEE — The World in Motion."
+    />
+    <meta property="og:url" content="https://vaypee.com/" />
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="VAYPEE — The World in Motion" />
+    <meta
+      name="twitter:description"
+      content="VAYPEE — The World in Motion."
+    />
+
+    <style id="expo-reset">
+      html,
+      body {
+        height: 100%;
+      }
+
+      body {
+        overflow: hidden;
+        margin: 0;
+        background-color: #080A10;
+      }
+
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+    </style>
+  </head>
+
+  <body>
+    <noscript>
+      You need to enable JavaScript to run this app.
+    </noscript>
+
+    <div id="root"></div>
+
+    <script
+      src="/_expo/static/js/web/AppEntry-a0f577973bda97e4e23bda2c450fec43.js"
+      defer
+    ></script>
+
+    <!-- VAYPEE PWA Service Worker Registration -->
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker.register("/sw.js")
+            .catch((error) => {
+              console.error(
+                "VAYPEE service worker registration failed:",
+                error
+              );
+            });
+        });
+      }
+    </script>
+  </body>
+</html>
