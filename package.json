@@ -1,0 +1,31 @@
+
+{
+  "name": "vaypee",
+  "version": "1.0.0",
+  "private": true,
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "build:web": "expo export --platform web && cp public/manifest.webmanifest dist/manifest.webmanifest && cp public/sw.js dist/sw.js && cp public/offline.html dist/offline.html && cp public/icon-192.png dist/icon-192.png && cp public/icon-512.png dist/icon-512.png && cp public/apple-touch-icon.png dist/apple-touch-icon.png && node -e \"const fs=require('fs');const p='dist/index.html';let s=fs.readFileSync(p,'utf8');s=s.replace('</head>','<link rel=\\\"manifest\\\" href=\\\"/manifest.webmanifest\\\"><meta name=\\\"theme-color\\\" content=\\\"#000000\\\"><meta name=\\\"mobile-web-app-capable\\\" content=\\\"yes\\\"><meta name=\\\"apple-mobile-web-app-capable\\\" content=\\\"yes\\\"><link rel=\\\"apple-touch-icon\\\" href=\\\"/apple-touch-icon.png\\\"></head>');s=s.replace('</body>','<script>if(\\\"serviceWorker\\\" in navigator){window.addEventListener(\\\"load\\\",()=>navigator.serviceWorker.register(\\\"/sw.js\\\").catch(console.error));}</script></body>');fs.writeFileSync(p,s);\""
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "^58.0.19",
+    "@expo/vector-icons": "15.0.3",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@supabase/supabase-js": "^2.57.0",
+    "expo": "~54.0.0",
+    "expo-font": "~14.0.12",
+    "expo-image-picker": "~17.0.11",
+    "expo-status-bar": "~3.0.0",
+    "expo-video": "~3.0.16",
+    "lucide-react-native": "^1.94.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-web": "~0.21.0",
+    "react-native-svg": "15.12.1",
+    "react-native-url-polyfill": "^2.0.0"
+  }
+}
