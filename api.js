@@ -1,9 +1,12 @@
 /**
  * PornhubX API client — Cloudflare Worker backend
  * Base: https://pornhubx.live
+ *
+ * Auth token is stored in memory + localStorage (web) for session restore.
  */
 
 const API_BASE_URL = 'https://pornhubx.live';
+
 const TOKEN_KEY = 'pornhubx_token';
 
 function getStoredToken() {
@@ -71,10 +74,12 @@ async function apiRequest(path, options = {}) {
 }
 
 export const api = {
+  // ── Health ──────────────────────────────────────────────────────────────
   health() {
     return apiRequest('/api/health');
   },
 
+  // ── Auth ────────────────────────────────────────────────────────────────
   async register({ email, username, display_name, password, role = 'customer' }) {
     const data = await apiRequest('/api/auth/register', {
       method: 'POST',
@@ -98,7 +103,9 @@ export const api = {
   async logout() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
-    } catch (_) {}
+    } catch (_) {
+      // ignore network errors on logout
+    }
     clearAuthToken();
     return { ok: true };
   },
@@ -107,6 +114,7 @@ export const api = {
     return apiRequest('/api/auth/me');
   },
 
+  // ── Public catalog ──────────────────────────────────────────────────────
   getProducts(limit = 20) {
     return apiRequest(`/api/products?limit=${encodeURIComponent(limit)}`);
   },
@@ -127,6 +135,7 @@ export const api = {
     return apiRequest(`/api/creators/${encodeURIComponent(username)}`);
   },
 
+  // ── Profile ─────────────────────────────────────────────────────────────
   updateProfile(payload) {
     return apiRequest('/api/me', {
       method: 'PATCH',
@@ -134,8 +143,34 @@ export const api = {
     });
   },
 
+  // ── Creator wallet (read-only address) ──────────────────────────────────
   getMyWallet() {
     return apiRequest('/api/me/wallet');
+  },
+
+  getMyProducts() {
+    return apiRequest('/api/me/products');
+  },
+
+  createProduct(payload) {
+    return apiRequest('/api/products', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  createPurchase(payload) {
+    return apiRequest('/api/purchases', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  subscribe(creatorId) {
+    return apiRequest('/api/subscribe', {
+      method: 'POST',
+      body: { creator_id: creatorId },
+    });
   },
 };
 
