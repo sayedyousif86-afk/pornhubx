@@ -351,40 +351,114 @@ function ProductCard({ product, onPress }) {
 }
 
 /** Pornhub-style full-width video row for Home / Videos / profile */
-function VideoRow({ product, onPress, onPlay }) {
-  const thumb = mediaUrl(product);
+function VideoRow({ product, onPlay, onCreator }) {
+  const media = mediaUrl(product);
+  const views = product.views_count ?? product.view_count ?? 0;
+  const creatorName =
+    product.creator_name || product.creator_username || 'Creator';
+  const creatorHandle = product.creator_username
+    ? `@${product.creator_username}`
+    : '';
+
+  const shareVideo = async () => {
+    const url = `${SHARE_ORIGIN}/product/${product.id}`;
+    try {
+      if (navigator?.share) {
+        await navigator.share({
+          title: product.title || 'PornhubX',
+          url,
+        });
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        Alert.alert('Link copied', url);
+      } else {
+        Alert.alert('Share', url);
+      }
+    } catch (_) {}
+  };
+
   return (
     <View style={styles.videoRow}>
-      <TouchableOpacity
-        activeOpacity={0.92}
-        onPress={() => onPress?.(product)}
-      >
-        <View style={styles.videoRowThumb}>
-          {thumb ? (
-            <Image source={{ uri: thumb }} style={styles.videoRowImage} />
-          ) : (
-            <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
-              <Icon name="play-circle" size={48} color={MUTED} />
-            </View>
-          )}
-          <TouchableOpacity
-            style={styles.videoRowPlay}
-            onPress={() => onPlay?.(product)}
-            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+      {/* Preview: muted video frame on web (Image cannot show mp4) */}
+      <View style={styles.videoRowThumb}>
+        {media && Platform.OS === 'web' ? (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              backgroundColor: '#111',
+              position: 'relative',
+              overflow: 'hidden',
+              borderRadius: 10,
+            }}
           >
-            <Icon name="play" size={18} color="#fff" />
-          </TouchableOpacity>
-        </View>
-      </TouchableOpacity>
+            <video
+              src={media}
+              muted
+              playsInline
+              preload="metadata"
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                backgroundColor: '#111',
+              }}
+            />
+          </div>
+        ) : media ? (
+          <Image source={{ uri: media }} style={styles.videoRowImage} />
+        ) : (
+          <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
+            <Icon name="play-circle" size={48} color={MUTED} />
+          </View>
+        )}
+
+        {/* Only the play control opens the player — not the whole card */}
+        <TouchableOpacity
+          style={styles.videoRowPlayCenter}
+          onPress={() => onPlay?.(product)}
+          activeOpacity={0.85}
+        >
+          <View style={styles.videoRowPlayCircle}>
+            <Icon name="play" size={28} color="#fff" />
+          </View>
+        </TouchableOpacity>
+      </View>
+
       <Text numberOfLines={2} style={styles.videoRowTitle}>
         {product.title || 'Untitled'}
       </Text>
-      <Text numberOfLines={1} style={styles.videoRowMeta}>
-        {product.creator_username
-          ? `@${product.creator_username}`
-          : product.creator_name || 'Creator'}
-        {product.views_count != null ? `  ·  ${product.views_count} views` : ''}
-      </Text>
+
+      {/* Creator row like Pornhub */}
+      <View style={styles.videoCreatorRow}>
+        <TouchableOpacity
+          style={styles.videoCreatorIdentity}
+          onPress={() =>
+            onCreator?.({
+              id: product.creator_id,
+              username: product.creator_username,
+              display_name: product.creator_name,
+            })
+          }
+          activeOpacity={0.85}
+        >
+          <Avatar name={creatorName} size={36} uri={product.creator_avatar_url} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={styles.videoCreatorName}>
+              {creatorName}
+            </Text>
+            <Text numberOfLines={1} style={styles.videoCreatorMeta}>
+              {creatorHandle}
+              {views != null ? `  ·  ${views} views` : ''}
+            </Text>
+          </View>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.videoShareBtn} onPress={shareVideo}>
+          <Icon name="share-outline" size={20} color={TEXT} />
+          <Text style={styles.videoShareText}>Share</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }
@@ -1094,12 +1168,7 @@ export default function App() {
         ) : (
           <View>
             {videos.map((p) => (
-              <VideoRow
-                key={p.id}
-                product={p}
-                onPress={openProduct}
-                onPlay={playVideoFull}
-              />
+              <VideoRow key={p.id} product={p} onPlay={playVideoFull} onCreator={openCreator} />
             ))}
           </View>
         )}
@@ -1142,12 +1211,7 @@ export default function App() {
         ) : asVideoFeed ? (
           <View>
             {list.map((p) => (
-              <VideoRow
-                key={p.id}
-                product={p}
-                onPress={openProduct}
-                onPlay={playVideoFull}
-              />
+              <VideoRow key={p.id} product={p} onPlay={playVideoFull} onCreator={openCreator} />
             ))}
           </View>
         ) : (
@@ -1180,7 +1244,25 @@ export default function App() {
           <Text style={styles.backText}>Back</Text>
         </TouchableOpacity>
         <View style={styles.productDetailMedia}>
-          {thumb ? (
+          {thumb && p.product_type === 'video' && Platform.OS === 'web' ? (
+            <div style={{ width: '100%', height: '100%', background: '#000', position: 'relative' }}>
+              <video
+                src={thumb}
+                muted
+                playsInline
+                preload="metadata"
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+              <TouchableOpacity
+                style={styles.videoRowPlayCenter}
+                onPress={() => playVideoFull(p)}
+              >
+                <View style={styles.videoRowPlayCircle}>
+                  <Icon name="play" size={32} color="#fff" />
+                </View>
+              </TouchableOpacity>
+            </div>
+          ) : thumb ? (
             <Image source={{ uri: thumb }} style={styles.productDetailImage} />
           ) : (
             <View
@@ -1371,12 +1453,7 @@ export default function App() {
           ) : (
             <View>
               {theirVideos.map((p) => (
-                <VideoRow
-                  key={p.id}
-                  product={p}
-                  onPress={openProduct}
-                  onPlay={playVideoFull}
-                />
+                <VideoRow key={p.id} product={p} onPlay={playVideoFull} onCreator={openCreator} />
               ))}
             </View>
           ))}
@@ -1482,12 +1559,7 @@ export default function App() {
           ) : (
             <View>
               {mineVideos.map((p) => (
-                <VideoRow
-                  key={p.id}
-                  product={p}
-                  onPress={openProduct}
-                  onPlay={playVideoFull}
-                />
+                <VideoRow key={p.id} product={p} onPlay={playVideoFull} onCreator={openCreator} />
               ))}
             </View>
           ))}
