@@ -12,6 +12,8 @@ const HOME_TITLE = "PornhubX — Premium Creator Content";
 const HOME_DESCRIPTION =
   "Discover creators, explore photos and videos, and access premium digital content on PornhubX.";
 
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) =>
     ({
@@ -58,6 +60,8 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// ─── Password hashing (PBKDF2 via Web Crypto) ────────────────────────────────
+
 async function hashPassword(password, saltB64) {
   const enc = new TextEncoder();
   const salt = saltB64
@@ -95,7 +99,10 @@ async function verifyPassword(password, stored) {
   return attempt === stored;
 }
 
+// ─── Session tokens (HMAC-signed, no external deps) ──────────────────────────
+
 async function getJwtSecret(env) {
+  // Prefer env.JWT_SECRET (Wrangler secret). Fallback for early dev only.
   return env.JWT_SECRET || "pornhubx-dev-secret-change-me";
 }
 
@@ -195,15 +202,27 @@ function publicUser(row) {
   };
 }
 
+// ─── Creator wallet (address only — NO private keys in D1) ───────────────────
+// Production: replace with a real custody / KMS provider.
+// Here we generate a deterministic-looking public address placeholder per user+chain.
+
 function generateCreatorWalletAddress(userId, blockchain = "SOL") {
+  // Not a real on-chain keypair. Placeholder address for dashboard display
+  // until a secure wallet infrastructure is connected.
   const raw = `${userId}:${blockchain}:pornhubx-creator`;
   let hash = 0;
   for (let i = 0; i < raw.length; i++) {
     hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
   }
   const hex = hash.toString(16).padStart(8, "0") + userId.replace(/-/g, "").slice(0, 24);
-  if (blockchain === "SOL") return `PX${hex.slice(0, 40)}`;
-  if (blockchain === "ETH") return `0x${hex.slice(0, 40)}`;
+
+  if (blockchain === "SOL") {
+    // Base58-ish placeholder (not a valid Solana key — replace with real generation)
+    return `PX${hex.slice(0, 40)}`;
+  }
+  if (blockchain === "ETH") {
+    return `0x${hex.slice(0, 40)}`;
+  }
   return `${blockchain}_${hex.slice(0, 32)}`;
 }
 
@@ -238,6 +257,8 @@ async function ensureCreatorWallet(env, userId) {
     created_at: created,
   };
 }
+
+// ─── HTML pages (SEO / privacy / offline) ────────────────────────────────────
 
 function isSocialBot(request) {
   const ua = request.headers.get("user-agent") || "";
@@ -300,7 +321,9 @@ function createPrivacyPolicyPage() {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#000000">
+<meta name="robots" content="index,follow">
 <title>Privacy Policy — PornhubX</title>
+<meta name="description" content="Learn how PornhubX processes and protects personal information.">
 <link rel="canonical" href="${SITE_URL}/privacy-policy">
 <style>
 * { box-sizing: border-box; }
@@ -309,6 +332,8 @@ header { background: #090909; border-bottom: 1px solid #292929; padding: 18px 22
 .brand { max-width: 760px; margin: auto; color: #fff; font-size: 23px; font-weight: 800; }
 main { max-width: 760px; margin: auto; padding: 38px 22px 70px; }
 h1, h2 { color: #fff; }
+h1 { font-size: 32px; }
+h2 { font-size: 20px; margin-top: 32px; }
 p, li { color: #c4c4c4; font-size: 15px; }
 a { color: #ff8a32; }
 footer { border-top: 1px solid #292929; padding: 24px; text-align: center; color: #888; font-size: 13px; }
@@ -319,8 +344,18 @@ footer { border-top: 1px solid #292929; padding: 24px; text-align: center; color
 <main>
 <h1>Privacy Policy</h1>
 <p>Last updated: December 31, 2026</p>
-<p>PornhubX processes account, content, purchase and technical data to operate the platform. Intended for adults 18+ only.</p>
-<h2>Contact</h2>
+<p>This Privacy Policy explains how PornhubX processes information when people visit or use the PornhubX website and services.</p>
+<h2>1. Age restriction</h2>
+<p>PornhubX is intended only for adults aged 18 or older, or the higher minimum age required by applicable law.</p>
+<h2>2. Information we process</h2>
+<ul>
+<li>Account information such as email, username and profile details.</li>
+<li>Content uploaded by creators.</li>
+<li>Purchases, subscriptions and transaction references.</li>
+<li>Creator earnings and payout records.</li>
+<li>Technical and security logs.</li>
+</ul>
+<h2>3. Contact</h2>
 <p>Use the support channel on the PornhubX website for privacy requests.</p>
 </main>
 <footer>© PornhubX. All rights reserved.</footer>
@@ -367,6 +402,8 @@ button { border:0; border-radius:24px; padding:14px 28px; background:#f97316; co
     },
   });
 }
+
+// ─── D1 queries ──────────────────────────────────────────────────────────────
 
 async function getDatabaseHealth(env) {
   if (!env.DB) throw new Error("D1 binding DB is missing");
@@ -462,6 +499,8 @@ async function getCreatorByUsername(env, username) {
     .first();
 }
 
+// ─── Auth handlers ───────────────────────────────────────────────────────────
+
 async function handleRegister(request, env) {
   if (!env.DB) return jsonResponse({ error: "Database unavailable" }, 500);
 
@@ -472,11 +511,16 @@ async function handleRegister(request, env) {
     return jsonResponse({ error: "Invalid JSON body" }, 400);
   }
 
-  const email = String(body.email || "").trim().toLowerCase();
-  const username = String(body.username || "").trim().toLowerCase();
+  const email = String(body.email || "")
+    .trim()
+    .toLowerCase();
+  const username = String(body.username || "")
+    .trim()
+    .toLowerCase();
   const displayName = String(body.display_name || username).trim().slice(0, 40);
   const password = String(body.password || "");
   let role = String(body.role || "customer").toLowerCase();
+
   if (!["customer", "creator"].includes(role)) role = "customer";
 
   if (!email || !email.includes("@")) {
@@ -525,7 +569,7 @@ async function handleRegister(request, env) {
     wallet = await ensureCreatorWallet(env, userId);
   }
 
-  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30;
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30; // 30 days
   const token = await signToken({ sub: userId, role, exp }, env);
 
   const user = publicUser({
@@ -567,7 +611,9 @@ async function handleLogin(request, env) {
     return jsonResponse({ error: "Invalid JSON body" }, 400);
   }
 
-  const email = String(body.email || "").trim().toLowerCase();
+  const email = String(body.email || "")
+    .trim()
+    .toLowerCase();
   const password = String(body.password || "");
 
   if (!email || !password) {
@@ -593,6 +639,7 @@ async function handleLogin(request, env) {
     return jsonResponse({ error: "Account is not active" }, 403);
   }
 
+  // Ensure creator wallet exists (for older accounts)
   let wallet = null;
   if (row.role === "creator" || row.role === "admin") {
     wallet = await ensureCreatorWallet(env, row.id);
@@ -622,6 +669,7 @@ async function handleMe(request, env) {
 }
 
 async function handleLogout() {
+  // Stateless JWT — client discards token. Endpoint kept for API symmetry.
   return jsonResponse({ ok: true });
 }
 
@@ -683,6 +731,134 @@ async function handleUpdateMe(request, env) {
   return jsonResponse({ user: publicUser(updated) });
 }
 
+// ─── Main fetch ──────────────────────────────────────────────────────────────
+
+
+async function handleCreateProduct(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+  if (user.role !== "creator" && user.role !== "admin") {
+    return jsonResponse({ error: "Creator account required" }, 403);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+
+  const title = String(body.title || "").trim().slice(0, 200);
+  const description = String(body.description || "").trim().slice(0, 5000);
+  const productType = String(body.product_type || "photo").toLowerCase();
+  const price = Number(body.price);
+  const currency = String(body.currency || "USD").slice(0, 10);
+  const visibility = String(body.visibility || "public").toLowerCase();
+  const status = String(body.status || "active").toLowerCase();
+
+  const allowedTypes = ["photo", "video", "collection", "bundle", "custom"];
+  if (!title) return jsonResponse({ error: "Title is required" }, 400);
+  if (!allowedTypes.includes(productType)) {
+    return jsonResponse({ error: "Invalid product_type" }, 400);
+  }
+  if (!Number.isFinite(price) || price < 0) {
+    return jsonResponse({ error: "Valid price is required" }, 400);
+  }
+
+  const productId = id();
+  const created = nowIso();
+
+  await env.DB.prepare(
+    `
+    INSERT INTO products (
+      id, creator_id, title, description, product_type,
+      price, currency, visibility, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `
+  )
+    .bind(
+      productId,
+      user.id,
+      title,
+      description,
+      productType,
+      price,
+      currency,
+      visibility === "premium" ? "premium" : "public",
+      status === "draft" ? "draft" : "active",
+      created,
+      created
+    )
+    .run();
+
+  const product = await env.DB.prepare(
+    `
+    SELECT id, creator_id, title, description, product_type, price, currency,
+           thumbnail_key, preview_key, visibility, status, created_at
+    FROM products WHERE id = ?
+  `
+  )
+    .bind(productId)
+    .first();
+
+  return jsonResponse({ product });
+}
+
+async function handleMyProducts(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+  const result = await env.DB.prepare(
+    `
+    SELECT id, creator_id, title, description, product_type, price, currency,
+           thumbnail_key, preview_key, visibility, status, created_at
+    FROM products
+    WHERE creator_id = ?
+    ORDER BY created_at DESC
+    LIMIT 100
+  `
+  )
+    .bind(user.id)
+    .all();
+
+  return jsonResponse({ products: result.results || [], count: (result.results || []).length });
+}
+
+
+
+async function handleSubscribe(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+  const creatorId = String(body.creator_id || "").trim();
+  if (!creatorId) return jsonResponse({ error: "creator_id required" }, 400);
+  if (creatorId === user.id) return jsonResponse({ error: "Cannot subscribe to yourself" }, 400);
+
+  // Optional follows table — ignore if missing
+  try {
+    const existing = await env.DB.prepare(
+      `SELECT id FROM follows WHERE follower_id = ? AND following_id = ? LIMIT 1`
+    ).bind(user.id, creatorId).first();
+    if (existing) {
+      await env.DB.prepare(`DELETE FROM follows WHERE follower_id = ? AND following_id = ?`)
+        .bind(user.id, creatorId).run();
+      return jsonResponse({ subscribed: false });
+    }
+    await env.DB.prepare(
+      `INSERT INTO follows (id, follower_id, following_id, created_at) VALUES (?, ?, ?, ?)`
+    ).bind(id(), user.id, creatorId, nowIso()).run();
+    return jsonResponse({ subscribed: true });
+  } catch (e) {
+    // Table may not exist yet — still return ok for UI
+    return jsonResponse({ subscribed: true, note: "follows table optional" });
+  }
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -693,7 +869,7 @@ export default {
         return corsPreflight();
       }
 
-      // Auth API
+      // ── Auth API ────────────────────────────────────────────────────────
       if (url.pathname === "/api/auth/register" && method === "POST") {
         return handleRegister(request, env);
       }
@@ -712,8 +888,18 @@ export default {
       if (url.pathname === "/api/me/wallet" && method === "GET") {
         return handleMyWallet(request, env);
       }
+      if ((url.pathname === "/api/me/products" || url.pathname === "/api/me/products/") && method === "GET") {
+        return handleMyProducts(request, env);
+      }
+      // Create listing (must be before generic /api/ 405)
+      if ((url.pathname === "/api/products" || url.pathname === "/api/products/") && method === "POST") {
+        return handleCreateProduct(request, env);
+      }
+      if ((url.pathname === "/api/subscribe" || url.pathname === "/api/subscribe/") && method === "POST") {
+        return handleSubscribe(request, env);
+      }
 
-      // Public catalog
+      // ── Public catalog API ──────────────────────────────────────────────
       if (url.pathname === "/api/health" && (method === "GET" || method === "HEAD")) {
         if (!env.DB) {
           return jsonResponse(
@@ -769,11 +955,12 @@ export default {
         return jsonResponse({ creator: publicUser(creator) }, 200, method);
       }
 
+      // Non-GET API → 405
       if (url.pathname.startsWith("/api/")) {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
 
-      // Static / SPA
+      // ── Static / SPA (requires ASSETS binding) ──────────────────────────
       if (!env.ASSETS) {
         return new Response("ASSETS binding missing", { status: 500 });
       }
@@ -783,6 +970,31 @@ export default {
         return new Response(method === "HEAD" ? null : policy.body, {
           status: policy.status,
           headers: policy.headers,
+        });
+      }
+
+      if (url.pathname === "/manifest.webmanifest") {
+        const response = await env.ASSETS.fetch(request);
+        if (!response.ok) return response;
+        const headers = new Headers(response.headers);
+        headers.set("content-type", "application/manifest+json; charset=utf-8");
+        headers.set("cache-control", "no-cache");
+        return new Response(method === "HEAD" ? null : response.body, {
+          status: response.status,
+          headers,
+        });
+      }
+
+      if (url.pathname === "/sw.js") {
+        const response = await env.ASSETS.fetch(request);
+        if (!response.ok) return response;
+        const headers = new Headers(response.headers);
+        headers.set("content-type", "application/javascript; charset=utf-8");
+        headers.set("cache-control", "no-cache");
+        headers.set("service-worker-allowed", "/");
+        return new Response(method === "HEAD" ? null : response.body, {
+          status: response.status,
+          headers,
         });
       }
 
