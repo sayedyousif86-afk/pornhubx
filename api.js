@@ -159,6 +159,26 @@ export const api = {
     });
   },
 
+  /** Multipart upload to Worker → R2. Returns { key, url }. */
+  async uploadMedia(uri, fileName = 'upload.bin', mimeType = 'application/octet-stream') {
+    const token = getAuthToken();
+    const form = new FormData();
+    // Web: fetch blob from object URL / blob URL
+    const res = await fetch(uri);
+    const blob = await res.blob();
+    form.append('file', blob, fileName);
+    const response = await fetch(`${API_BASE_URL}/api/upload`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || data.message || `Upload failed: ${response.status}`);
+    }
+    return data;
+  },
+
   createPurchase(payload) {
     return apiRequest('/api/purchases', {
       method: 'POST',
