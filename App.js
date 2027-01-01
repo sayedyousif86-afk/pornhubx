@@ -2072,30 +2072,75 @@ export default function App() {
       {renderMenu()}
       {renderCheckout()}
       {fullscreenVideo ? (
-        <Modal visible animationType="fade" onRequestClose={() => setFullscreenVideo(null)}>
-          <View style={styles.fsVideoWrap}>
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setFullscreenVideo(null)}
+        >
+          <SafeAreaView style={styles.fsVideoWrap}>
+            <View style={styles.fsTopBar}>
+              <TouchableOpacity
+                style={styles.fsBackBtn}
+                onPress={() => setFullscreenVideo(null)}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              >
+                <Icon name="arrow-back" size={22} color="#FFFFFF" />
+                <Text style={styles.fsBackText}>Back</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setFullscreenVideo(null)}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              >
+                <Icon name="close" size={26} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.fsPlayerBox}>
+              {Platform.OS === 'web' ? (
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    backgroundColor: '#000000',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <video
+                    key={String(fullscreenVideo)}
+                    src={fullscreenVideo}
+                    controls
+                    autoPlay
+                    playsInline
+                    style={{
+                      width: '100%',
+                      maxHeight: '100%',
+                      backgroundColor: '#000000',
+                    }}
+                  />
+                </div>
+              ) : (
+                <View style={styles.fsNativeFallback}>
+                  <Icon name="play-circle" size={64} color={ORANGE} />
+                  <Text style={styles.fsNativeText}>Video player</Text>
+                  <PrimaryButton
+                    title="Back"
+                    onPress={() => setFullscreenVideo(null)}
+                    style={{ marginTop: 20, minWidth: 160 }}
+                  />
+                </View>
+              )}
+            </View>
+
             <TouchableOpacity
-              style={styles.fsClose}
+              style={styles.fsBottomClose}
               onPress={() => setFullscreenVideo(null)}
             >
-              <Icon name="close" size={28} color="#fff" />
+              <Text style={styles.fsBottomCloseText}>Close player</Text>
             </TouchableOpacity>
-            {Platform.OS === 'web' ? (
-              // eslint-disable-next-line react/no-unknown-property
-              <video
-                src={fullscreenVideo}
-                controls
-                autoPlay
-                playsInline
-                style={{ width: '100%', height: '100%', backgroundColor: '#000' }}
-              />
-            ) : (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                <Text style={{ color: '#fff', marginBottom: 12 }}>Video</Text>
-                <PrimaryButton title="Close" onPress={() => setFullscreenVideo(null)} />
-              </View>
-            )}
-          </View>
+          </SafeAreaView>
         </Modal>
       ) : null}
     </SafeAreaView>
@@ -2105,6 +2150,68 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: BLACK },
   scroll: { flex: 1 },
+  sizeLine: {
+    color: ORANGE,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  fsVideoWrap: {
+    flex: 1,
+    backgroundColor: '#000000',
+  },
+  fsTopBar: {
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    backgroundColor: '#000000',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#222',
+  },
+  fsBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+  },
+  fsBackText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  fsPlayerBox: {
+    flex: 1,
+    backgroundColor: '#000000',
+    justifyContent: 'center',
+  },
+  fsNativeFallback: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    backgroundColor: '#000000',
+  },
+  fsNativeText: {
+    color: MUTED,
+    fontSize: 14,
+    textAlign: 'center',
+    marginTop: 12,
+  },
+  fsBottomClose: {
+    height: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0A0A0A',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#333',
+  },
+  fsBottomCloseText: {
+    color: ORANGE,
+    fontSize: 15,
+    fontWeight: '800',
+  },
   ageGate: { flex: 1, backgroundColor: BLACK, justifyContent: 'center' },
   ageGateInner: { paddingHorizontal: 28, alignItems: 'center' },
   logoMarkLarge: {
