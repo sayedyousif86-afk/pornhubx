@@ -278,13 +278,28 @@ function AgeGate({ onConfirm, onExit }) {
   );
 }
 
+function mediaUrl(product) {
+  if (!product) return null;
+  if (product.thumbnail_url) return product.thumbnail_url;
+  if (product.preview_url) return product.preview_url;
+  if (product.media_url) return product.media_url;
+  if (product.thumbnail_key) {
+    const k = product.thumbnail_key;
+    if (k.startsWith('http')) return k;
+    return `${SHARE_ORIGIN}/media/${k}`;
+  }
+  if (product.preview_key) {
+    const k = product.preview_key;
+    if (k.startsWith('http')) return k;
+    return `${SHARE_ORIGIN}/media/${k}`;
+  }
+  return null;
+}
+
 function ProductCard({ product, onPress }) {
-  const thumb =
-    product.thumbnail_url ||
-    product.preview_url ||
-    (product.thumbnail_key
-      ? `${SHARE_ORIGIN}/media/${product.thumbnail_key}`
-      : null);
+  const thumb = mediaUrl(product);
+  const showPrice =
+    product.product_type !== 'video' && Number(product.price) > 0;
   return (
     <TouchableOpacity
       activeOpacity={0.9}
@@ -308,11 +323,13 @@ function ProductCard({ product, onPress }) {
             <Icon name="play" size={14} color="#fff" />
           </View>
         )}
-        <View style={styles.priceBadge}>
-          <Text style={styles.priceBadgeText}>
-            {formatPrice(product.price, product.currency)}
-          </Text>
-        </View>
+        {showPrice ? (
+          <View style={styles.priceBadge}>
+            <Text style={styles.priceBadgeText}>
+              {formatPrice(product.price, product.currency)}
+            </Text>
+          </View>
+        ) : null}
       </View>
       <View style={styles.productMeta}>
         <Text numberOfLines={2} style={styles.productTitle}>
@@ -324,6 +341,40 @@ function ProductCard({ product, onPress }) {
             : product.creator_name || 'Creator'}
         </Text>
       </View>
+    </TouchableOpacity>
+  );
+}
+
+/** Pornhub-style full-width video row for Home / Videos / profile */
+function VideoRow({ product, onPress }) {
+  const thumb = mediaUrl(product);
+  return (
+    <TouchableOpacity
+      activeOpacity={0.92}
+      onPress={() => onPress?.(product)}
+      style={styles.videoRow}
+    >
+      <View style={styles.videoRowThumb}>
+        {thumb ? (
+          <Image source={{ uri: thumb }} style={styles.videoRowImage} />
+        ) : (
+          <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
+            <Icon name="play-circle" size={48} color={MUTED} />
+          </View>
+        )}
+        <View style={styles.videoRowPlay}>
+          <Icon name="play" size={18} color="#fff" />
+        </View>
+      </View>
+      <Text numberOfLines={2} style={styles.videoRowTitle}>
+        {product.title || 'Untitled'}
+      </Text>
+      <Text numberOfLines={1} style={styles.videoRowMeta}>
+        {product.creator_username
+          ? `@${product.creator_username}`
+          : product.creator_name || 'Creator'}
+        {product.views_count != null ? `  ·  ${product.views_count} views` : ''}
+      </Text>
     </TouchableOpacity>
   );
 }
@@ -391,6 +442,7 @@ export default function App() {
   const [dashMsg, setDashMsg] = useState('');
   const [dashMediaUri, setDashMediaUri] = useState(null);
   const [dashMediaKind, setDashMediaKind] = useState(null); // video | image
+  const [dashSizes, setDashSizes] = useState([]); // for bundle/product apparel
   const [profileTab, setProfileTab] = useState('videos'); // videos | products | collections
   const [subscribedIds, setSubscribedIds] = useState({});
 
@@ -583,9 +635,10 @@ export default function App() {
         setDashMsg('Media library permission is required.');
         return;
       }
-      const isVideo = dashType === 'video';
+      // video + collection → video file; bundle → product photos
+      const needVideo = dashType === 'video' || dashType === 'collection';
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: isVideo
+        mediaTypes: needVideo
           ? ImagePicker.MediaTypeOptions.Videos
           : ImagePicker.MediaTypeOptions.Images,
         quality: 0.85,
@@ -594,11 +647,17 @@ export default function App() {
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
       setDashMediaUri(asset.uri);
-      setDashMediaKind(isVideo ? 'video' : 'image');
-      setDashMsg(isVideo ? 'Video selected.' : 'Photo selected.');
+      setDashMediaKind(needVideo ? 'video' : 'image');
+      setDashMsg(needVideo ? 'Video selected.' : 'Photo selected.');
     } catch (e) {
       setDashMsg(e?.message || 'Could not open media picker.');
     }
+  };
+
+  const toggleSize = (size) => {
+    setDashSizes((prev) =>
+      prev.includes(size) ? prev.filter((s) => s !== size) : [...prev, size]
+    );
   };
 
   const handleCreateListing = async () => {
@@ -608,12 +667,13 @@ export default function App() {
       return;
     }
     const title = dashTitle.trim();
-    const price = Number(dashPrice);
+    // Videos are free on feed (no price). Collection / bundle require price.
+    const price = dashType === 'video' ? 0 : Number(dashPrice);
     if (!title) {
       setDashMsg('Title is required.');
       return;
     }
-    if (!Number.isFinite(price) || price < 0) {
+    if (dashType !== 'video' && (!Number.isFinite(price) || price < 0)) {
       setDashMsg('Enter a valid price.');
       return;
     }
@@ -627,24 +687,45 @@ export default function App() {
     }
     if (!dashMediaUri) {
       setDashMsg(
-        dashType === 'video'
+        dashType === 'video' || dashType === 'collection'
           ? 'Select a video file before publishing.'
-          : 'Select at least one photo before publishing.'
+          : 'Select a product photo before publishing.'
       );
       return;
     }
 
     setDashSaving(true);
     try {
-      // Prefer named export; fall back if default-only deploy
       const createFn =
         (api && typeof api.createProduct === 'function' && api.createProduct) ||
         null;
       if (!createFn) {
         throw new Error(
-          'Publish API missing. Deploy latest api.js (createProduct) + worker POST /api/products, then hard refresh.'
+          'Publish API missing. Deploy latest api.js + worker, then hard refresh.'
         );
       }
+
+      let thumbnail_key = null;
+      let preview_key = null;
+      // Upload media to R2 via Worker (shows on Home / profile)
+      if (api.uploadMedia) {
+        try {
+          const name =
+            dashMediaKind === 'video' ? 'video.mp4' : 'photo.jpg';
+          const mime =
+            dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg';
+          const up = await api.uploadMedia(dashMediaUri, name, mime);
+          thumbnail_key = up.key || null;
+          preview_key = up.key || null;
+        } catch (upErr) {
+          // Still create listing metadata; media may be missing until R2 is bound
+          setDashMsg(
+            (upErr?.message || 'Upload failed') +
+              ' — listing will save without playable media until R2 is configured.'
+          );
+        }
+      }
+
       await createFn({
         title,
         description: dashDesc.trim(),
@@ -653,19 +734,20 @@ export default function App() {
         currency: 'USD',
         visibility: 'public',
         status: 'active',
-        // Media file goes to R2 in Phase 3b; for now listing is created and local preview is kept client-side
-        media_uri_client: dashMediaUri,
-        media_kind: dashMediaKind,
+        thumbnail_key,
+        preview_key,
+        sizes: dashType === 'bundle' ? dashSizes : undefined,
       });
       setDashMsg(
         dashType === 'video'
-          ? 'Video listing created — on your profile and Home.'
-          : 'Listing created — on your profile and Products page.'
+          ? 'Video published — Home, Videos, and your profile.'
+          : 'Listing published.'
       );
       setDashTitle('');
       setDashDesc('');
       setDashMediaUri(null);
       setDashMediaKind(null);
+      setDashSizes([]);
       await loadMyProducts();
       await loadPublicData();
     } catch (e) {
@@ -974,7 +1056,11 @@ export default function App() {
             No public videos yet. Creators with PRO can publish from Dashboard.
           </Text>
         ) : (
-          renderProductGrid(videos)
+          <View>
+            {videos.map((p) => (
+              <VideoRow key={p.id} product={p} onPress={openProduct} />
+            ))}
+          </View>
         )}
       </View>
 
@@ -1019,13 +1105,19 @@ export default function App() {
     </View>
   );
 
-  const renderProductList = (filterFn, title) => {
+  const renderProductList = (filterFn, title, asVideoFeed = false) => {
     const list = products.filter(filterFn);
     return (
       <View style={styles.page}>
         <Text style={styles.pageTitle}>{title}</Text>
         {list.length === 0 ? (
           <Text style={styles.emptyText}>Nothing here yet.</Text>
+        ) : asVideoFeed ? (
+          <View>
+            {list.map((p) => (
+              <VideoRow key={p.id} product={p} onPress={openProduct} />
+            ))}
+          </View>
         ) : (
           renderProductGrid(list)
         )}
@@ -1230,7 +1322,11 @@ export default function App() {
           (theirVideos.length === 0 ? (
             <Text style={styles.emptyText}>No videos yet.</Text>
           ) : (
-            renderProductGrid(theirVideos)
+            <View>
+              {theirVideos.map((p) => (
+                <VideoRow key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
           ))}
         {profileTab === 'products' &&
           (theirProducts.length === 0 ? (
@@ -1332,7 +1428,11 @@ export default function App() {
           (mineVideos.length === 0 ? (
             <Text style={styles.emptyText}>No videos yet. Publish from dashboard.</Text>
           ) : (
-            renderProductGrid(mineVideos)
+            <View>
+              {mineVideos.map((p) => (
+                <VideoRow key={p.id} product={p} onPress={openProduct} />
+              ))}
+            </View>
           ))}
         {profileTab === 'products' &&
           (mineShop.length === 0 ? (
@@ -1460,16 +1560,50 @@ export default function App() {
             ))}
           </View>
           <Text style={styles.dashHint}>
-            Video → needs PRO (Home + profile). Products → need PLUS or PRO.
+            Video (PRO): free on Home, no price. Collection: paid video.
+            Bundle: product photos + sizes + price.
           </Text>
-          <Text style={styles.dashLabel}>Price (USD)</Text>
-          <TextInput
-            style={styles.searchInput}
-            value={dashPrice}
-            onChangeText={setDashPrice}
-            keyboardType="decimal-pad"
-            placeholderTextColor={MUTED}
-          />
+          {dashType !== 'video' ? (
+            <>
+              <Text style={styles.dashLabel}>Price (USD)</Text>
+              <TextInput
+                style={styles.searchInput}
+                value={dashPrice}
+                onChangeText={setDashPrice}
+                keyboardType="decimal-pad"
+                placeholderTextColor={MUTED}
+              />
+            </>
+          ) : null}
+          {dashType === 'bundle' ? (
+            <>
+              <Text style={styles.dashLabel}>Sizes</Text>
+              <View style={styles.networkRow}>
+                {['XS', 'S', 'M', 'L', 'XL', '2XL'].map((s) => (
+                  <TouchableOpacity
+                    key={s}
+                    style={[
+                      styles.networkChip,
+                      dashSizes.includes(s) && styles.networkChipActive,
+                    ]}
+                    onPress={() => toggleSize(s)}
+                  >
+                    <Text
+                      style={[
+                        styles.networkChipText,
+                        dashSizes.includes(s) && {
+                          color: '#000',
+                          fontWeight: '800',
+                        },
+                      ]}
+                    >
+                      {s}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </>
+          ) : null}
           <Text style={styles.dashLabel}>Description</Text>
           <TextInput
             style={[styles.searchInput, { height: 80, textAlignVertical: 'top' }]}
@@ -1479,17 +1613,19 @@ export default function App() {
             placeholderTextColor={MUTED}
           />
           <Text style={styles.dashLabel}>
-            {dashType === 'video' ? 'Video file' : 'Photo(s) for collection / bundle'}
+            {dashType === 'video' || dashType === 'collection'
+              ? 'Video file'
+              : 'Product photo'}
           </Text>
           <OutlineButton
             title={
               dashMediaUri
-                ? dashType === 'video'
-                  ? 'Video selected — change'
-                  : 'Photo selected — change'
-                : dashType === 'video'
-                ? 'Select video'
-                : 'Select photo'
+                ? dashType === 'bundle'
+                  ? 'Photo selected — change'
+                  : 'Video selected — change'
+                : dashType === 'bundle'
+                ? 'Select photo'
+                : 'Select video'
             }
             onPress={pickDashboardMedia}
             style={{ marginBottom: 12 }}
@@ -1722,7 +1858,7 @@ export default function App() {
       case 'Home':
         return renderHome();
       case 'Videos':
-        return renderProductList((p) => p.product_type === 'video', 'Videos');
+        return renderProductList((p) => p.product_type === 'video', 'Videos', true);
       case 'Products':
         return renderProductList((p) => p.product_type !== 'video', 'Products');
       case 'Collections':
@@ -1978,6 +2114,44 @@ const styles = StyleSheet.create({
   sectionTitle: { color: TEXT, fontSize: 18, fontWeight: '800' },
   sectionLink: { color: ORANGE, fontSize: 13, fontWeight: '700' },
   productGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  videoRow: {
+    marginBottom: 18,
+  },
+  videoRowThumb: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: SURFACE,
+    position: 'relative',
+  },
+  videoRowImage: {
+    width: '100%',
+    height: '100%',
+  },
+  videoRowPlay: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoRowTitle: {
+    color: TEXT,
+    fontSize: 15,
+    fontWeight: '700',
+    marginTop: 10,
+    lineHeight: 20,
+  },
+  videoRowMeta: {
+    color: MUTED,
+    fontSize: 12,
+    marginTop: 4,
+  },
   productCard: {
     width: (SCREEN_W - 44) / 2,
     backgroundColor: CARD,
