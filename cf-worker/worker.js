@@ -764,32 +764,66 @@ async function handleCreateProduct(request, env) {
   if (!Number.isFinite(price) || price < 0) {
     return jsonResponse({ error: "Valid price is required" }, 400);
   }
+  // Videos may be free (0); collections/bundles use paid price
+
 
   const productId = id();
   const created = nowIso();
+  const thumbnailKey = body.thumbnail_key ? String(body.thumbnail_key).slice(0, 500) : null;
+  const previewKey = body.preview_key ? String(body.preview_key).slice(0, 500) : null;
+  const sizesJson = body.sizes ? JSON.stringify(body.sizes) : null;
 
-  await env.DB.prepare(
+  // Prefer columns that exist; ignore unknown column errors for sizes
+  try {
+    await env.DB.prepare(
+      `
+      INSERT INTO products (
+        id, creator_id, title, description, product_type,
+        price, currency, visibility, status,
+        thumbnail_key, preview_key, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `
-    INSERT INTO products (
-      id, creator_id, title, description, product_type,
-      price, currency, visibility, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `
-  )
-    .bind(
-      productId,
-      user.id,
-      title,
-      description,
-      productType,
-      price,
-      currency,
-      visibility === "premium" ? "premium" : "public",
-      status === "draft" ? "draft" : "active",
-      created,
-      created
     )
-    .run();
+      .bind(
+        productId,
+        user.id,
+        title,
+        description,
+        productType,
+        price,
+        currency,
+        visibility === "premium" ? "premium" : "public",
+        status === "draft" ? "draft" : "active",
+        thumbnailKey,
+        previewKey,
+        created,
+        created
+      )
+      .run();
+  } catch (e) {
+    await env.DB.prepare(
+      `
+      INSERT INTO products (
+        id, creator_id, title, description, product_type,
+        price, currency, visibility, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `
+    )
+      .bind(
+        productId,
+        user.id,
+        title,
+        description,
+        productType,
+        price,
+        currency,
+        visibility === "premium" ? "premium" : "public",
+        status === "draft" ? "draft" : "active",
+        created,
+        created
+      )
+      .run();
+  }
 
   const product = await env.DB.prepare(
     `
@@ -859,6 +893,62 @@ async function handleSubscribe(request, env) {
   }
 }
 
+
+async function handleMediaUpload(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+  if (user.role !== "creator" && user.role !== "admin") {
+    return jsonResponse({ error: "Creator account required" }, 403);
+  }
+
+  const bucket = env.MEDIA || env.R2 || env.BUCKET;
+  if (!bucket) {
+    return jsonResponse({
+      error: "R2 not configured. Add MEDIA (or R2) bucket binding in wrangler, then redeploy.",
+    }, 503);
+  }
+
+  let form;
+  try {
+    form = await request.formData();
+  } catch (_) {
+    return jsonResponse({ error: "Expected multipart form data" }, 400);
+  }
+  const file = form.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") {
+    return jsonResponse({ error: "file field required" }, 400);
+  }
+
+  const extGuess = (file.name || "bin").split(".").pop() || "bin";
+  const key = `uploads/${user.id}/${Date.now()}-${id().slice(0, 8)}.${extGuess}`;
+  const buf = await file.arrayBuffer();
+  await bucket.put(key, buf, {
+    httpMetadata: {
+      contentType: file.type || "application/octet-stream",
+    },
+  });
+
+  return jsonResponse({
+    key,
+    url: `/media/${key}`,
+    content_type: file.type || null,
+  });
+}
+
+async function handleMediaGet(request, env, key) {
+  const bucket = env.MEDIA || env.R2 || env.BUCKET;
+  if (!bucket) return jsonResponse({ error: "R2 not configured" }, 503);
+  const obj = await bucket.get(key);
+  if (!obj) return jsonResponse({ error: "Not found" }, 404);
+  const headers = new Headers();
+  headers.set("access-control-allow-origin", "*");
+  headers.set("cache-control", "public, max-age=86400");
+  if (obj.httpMetadata?.contentType) {
+    headers.set("content-type", obj.httpMetadata.contentType);
+  }
+  return new Response(obj.body, { status: 200, headers });
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -894,6 +984,13 @@ export default {
       // Create listing (must be before generic /api/ 405)
       if ((url.pathname === "/api/products" || url.pathname === "/api/products/") && method === "POST") {
         return handleCreateProduct(request, env);
+      }
+      if ((url.pathname === "/api/upload" || url.pathname === "/api/upload/") && method === "POST") {
+        return handleMediaUpload(request, env);
+      }
+      if (url.pathname.startsWith("/media/") && (method === "GET" || method === "HEAD")) {
+        const key = decodeURIComponent(url.pathname.replace(/^\/media\//, ""));
+        return handleMediaGet(request, env, key);
       }
       if ((url.pathname === "/api/subscribe" || url.pathname === "/api/subscribe/") && method === "POST") {
         return handleSubscribe(request, env);
