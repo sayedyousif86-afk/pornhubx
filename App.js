@@ -351,6 +351,7 @@ function ProductCard({ product, onPress }) {
 }
 
 /** Pornhub-style full-width video row for Home / Videos / profile */
+
 function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
   const views = product.views_count ?? product.view_count ?? 0;
@@ -358,29 +359,107 @@ function VideoRow({ product, onPlay, onCreator }) {
     product.creator_name || product.creator_username || 'Creator';
   const creatorHandle = product.creator_username
     ? `@${product.creator_username}`
-    : '';
+    : creatorName;
+
+  const videoRef = React.useRef(null);
+  const [playing, setPlaying] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [progress, setProgress] = React.useState(0);
 
   const shareVideo = async () => {
-    const url = `${SHARE_ORIGIN}/product/${product.id}`;
+    const url = `${SHARE_ORIGIN}/watch/${product.id}`;
     try {
-      if (navigator?.share) {
-        await navigator.share({
-          title: product.title || 'PornhubX',
-          url,
-        });
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({ title: product.title || 'PornhubX', url });
       } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
         await navigator.clipboard.writeText(url);
         Alert.alert('Link copied', url);
-      } else {
-        Alert.alert('Share', url);
       }
     } catch (_) {}
   };
 
+  const playInline = async () => {
+    if (!media) {
+      Alert.alert('Video', 'No media file available yet.');
+      return;
+    }
+    if (Platform.OS !== 'web') {
+      onPlay?.(product);
+      return;
+    }
+    const el = videoRef.current;
+    if (!el) {
+      onPlay?.(product);
+      return;
+    }
+    try {
+      setLoading(true);
+      setProgress(0.08);
+      el.muted = false;
+      const p = el.play();
+      if (p && p.then) await p;
+      setPlaying(true);
+      setLoading(false);
+      setProgress(0);
+    } catch (e) {
+      setLoading(false);
+      setProgress(0);
+      // fallback to watch page
+      onPlay?.(product);
+    }
+  };
+
+  const openWatchPage = () => onPlay?.(product);
+
+  // web-only progress while buffering
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const el = videoRef.current;
+    if (!el) return;
+    const onWaiting = () => {
+      setLoading(true);
+      setProgress(0.15);
+    };
+    const onPlaying = () => {
+      setLoading(false);
+      setProgress(0);
+      setPlaying(true);
+    };
+    const onPause = () => setPlaying(false);
+    const onTime = () => {
+      if (el.duration && isFinite(el.duration)) {
+        setProgress(el.currentTime / el.duration);
+      }
+    };
+    el.addEventListener('waiting', onWaiting);
+    el.addEventListener('playing', onPlaying);
+    el.addEventListener('pause', onPause);
+    el.addEventListener('timeupdate', onTime);
+    return () => {
+      el.removeEventListener('waiting', onWaiting);
+      el.removeEventListener('playing', onPlaying);
+      el.removeEventListener('pause', onPause);
+      el.removeEventListener('timeupdate', onTime);
+    };
+  }, [media]);
+
   return (
     <View style={styles.videoRow}>
-      {/* Preview: muted video frame on web (Image cannot show mp4) */}
       <View style={styles.videoRowThumb}>
+        {/* Orange load / progress line (Pornhub-style) */}
+        {(loading || (playing && progress > 0 && progress < 1)) && (
+          <View style={styles.videoProgressTrack}>
+            <View
+              style={[
+                styles.videoProgressFill,
+                {
+                  width: `${Math.max(8, Math.min(100, (loading ? 0.35 : progress) * 100))}%`,
+                },
+              ]}
+            />
+          </View>
+        )}
+
         {media && Platform.OS === 'web' ? (
           <div
             style={{
@@ -393,15 +472,28 @@ function VideoRow({ product, onPlay, onCreator }) {
             }}
           >
             <video
+              ref={(node) => {
+                videoRef.current = node;
+              }}
               src={media}
               muted
               playsInline
               preload="metadata"
+              crossOrigin="anonymous"
               style={{
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
                 backgroundColor: '#111',
+              }}
+              onLoadedData={(e) => {
+                try {
+                  // seek tiny bit so first frame paints (fixes black tile)
+                  const v = e.target;
+                  if (v && v.currentTime === 0) {
+                    v.currentTime = 0.1;
+                  }
+                } catch (_) {}
               }}
             />
           </div>
@@ -413,50 +505,63 @@ function VideoRow({ product, onPlay, onCreator }) {
           </View>
         )}
 
-        {/* Only the play control opens the player — not the whole card */}
-        <TouchableOpacity
-          style={styles.videoRowPlayCenter}
-          onPress={() => onPlay?.(product)}
-          activeOpacity={0.85}
-        >
-          <View style={styles.videoRowPlayCircle}>
-            <Icon name="play" size={28} color="#fff" />
-          </View>
-        </TouchableOpacity>
+        {!playing && (
+          <TouchableOpacity
+            style={styles.videoRowPlayCenter}
+            onPress={playInline}
+            activeOpacity={0.85}
+          >
+            <View style={styles.videoRowPlayCircle}>
+              <Icon name="play" size={28} color="#fff" />
+            </View>
+          </TouchableOpacity>
+        )}
+
+        {playing && (
+          <TouchableOpacity
+            style={styles.videoExpandBtn}
+            onPress={openWatchPage}
+            activeOpacity={0.85}
+          >
+            <Icon name="expand-outline" size={18} color="#fff" />
+          </TouchableOpacity>
+        )}
       </View>
 
-      <Text numberOfLines={2} style={styles.videoRowTitle}>
-        {product.title || 'Untitled'}
-      </Text>
+      {/* Pornhub-style text: creator · views, then title (no avatar circle) */}
+      <TouchableOpacity
+        onPress={() =>
+          onCreator?.({
+            id: product.creator_id,
+            username: product.creator_username,
+            display_name: product.creator_name,
+          })
+        }
+        activeOpacity={0.85}
+      >
+        <Text numberOfLines={1} style={styles.videoCreatorLine}>
+          {creatorHandle}
+          <Text style={styles.videoDotMeta}>
+            {'  ·  '}
+            {views} views
+          </Text>
+        </Text>
+      </TouchableOpacity>
 
-      {/* Creator row like Pornhub */}
-      <View style={styles.videoCreatorRow}>
-        <TouchableOpacity
-          style={styles.videoCreatorIdentity}
-          onPress={() =>
-            onCreator?.({
-              id: product.creator_id,
-              username: product.creator_username,
-              display_name: product.creator_name,
-            })
-          }
-          activeOpacity={0.85}
-        >
-          <Avatar name={creatorName} size={36} uri={product.creator_avatar_url} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={styles.videoCreatorName}>
-              {creatorName}
-            </Text>
-            <Text numberOfLines={1} style={styles.videoCreatorMeta}>
-              {creatorHandle}
-              {views != null ? `  ·  ${views} views` : ''}
-            </Text>
-          </View>
-        </TouchableOpacity>
+      <TouchableOpacity onPress={openWatchPage} activeOpacity={0.9}>
+        <Text numberOfLines={2} style={styles.videoRowTitle}>
+          {product.title || 'Untitled'}
+        </Text>
+      </TouchableOpacity>
 
+      <View style={styles.videoFooterActions}>
         <TouchableOpacity style={styles.videoShareBtn} onPress={shareVideo}>
-          <Icon name="share-outline" size={20} color={TEXT} />
+          <Icon name="share-outline" size={18} color={TEXT} />
           <Text style={styles.videoShareText}>Share</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.videoShareBtn} onPress={openWatchPage}>
+          <Icon name="open-outline" size={18} color={TEXT} />
+          <Text style={styles.videoShareText}>Open</Text>
         </TouchableOpacity>
       </View>
     </View>
