@@ -340,32 +340,42 @@ function ProductCard({ product, onPress }) {
             ? `@${product.creator_username}`
             : product.creator_name || 'Creator'}
         </Text>
+        {Array.isArray(product.sizes) && product.sizes.length > 0 ? (
+          <Text numberOfLines={1} style={styles.sizeLine}>
+            Sizes: {product.sizes.join(' · ')}
+          </Text>
+        ) : null}
       </View>
     </TouchableOpacity>
   );
 }
 
 /** Pornhub-style full-width video row for Home / Videos / profile */
-function VideoRow({ product, onPress }) {
+function VideoRow({ product, onPress, onPlay }) {
   const thumb = mediaUrl(product);
   return (
-    <TouchableOpacity
-      activeOpacity={0.92}
-      onPress={() => onPress?.(product)}
-      style={styles.videoRow}
-    >
-      <View style={styles.videoRowThumb}>
-        {thumb ? (
-          <Image source={{ uri: thumb }} style={styles.videoRowImage} />
-        ) : (
-          <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
-            <Icon name="play-circle" size={48} color={MUTED} />
-          </View>
-        )}
-        <View style={styles.videoRowPlay}>
-          <Icon name="play" size={18} color="#fff" />
+    <View style={styles.videoRow}>
+      <TouchableOpacity
+        activeOpacity={0.92}
+        onPress={() => onPress?.(product)}
+      >
+        <View style={styles.videoRowThumb}>
+          {thumb ? (
+            <Image source={{ uri: thumb }} style={styles.videoRowImage} />
+          ) : (
+            <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
+              <Icon name="play-circle" size={48} color={MUTED} />
+            </View>
+          )}
+          <TouchableOpacity
+            style={styles.videoRowPlay}
+            onPress={() => onPlay?.(product)}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <Icon name="play" size={18} color="#fff" />
+          </TouchableOpacity>
         </View>
-      </View>
+      </TouchableOpacity>
       <Text numberOfLines={2} style={styles.videoRowTitle}>
         {product.title || 'Untitled'}
       </Text>
@@ -375,7 +385,7 @@ function VideoRow({ product, onPress }) {
           : product.creator_name || 'Creator'}
         {product.views_count != null ? `  ·  ${product.views_count} views` : ''}
       </Text>
-    </TouchableOpacity>
+    </View>
   );
 }
 
@@ -432,6 +442,9 @@ export default function App() {
   const [checkoutNetwork, setCheckoutNetwork] = useState('SOL');
   const [checkoutStatus, setCheckoutStatus] = useState('idle');
   const [checkoutOrderId, setCheckoutOrderId] = useState(null);
+  const [checkoutSize, setCheckoutSize] = useState(null);
+  const [fullscreenVideo, setFullscreenVideo] = useState(null); // url
+  const [myWallet, setMyWallet] = useState(null);
 
   const [dashTitle, setDashTitle] = useState('');
   const [dashPrice, setDashPrice] = useState('9.99');
@@ -458,6 +471,9 @@ export default function App() {
         if (data?.user) {
           setUser(data.user);
           setSession({ token: true, user_id: data.user.id });
+          if (api.getMyWallet) {
+            api.getMyWallet().then((d) => setMyWallet(d?.wallet || d)).catch(() => {});
+          }
         }
       } catch (_) {}
     })();
@@ -472,8 +488,24 @@ export default function App() {
         api.getCreators?.(40) ?? Promise.resolve({ creators: [] }),
       ]);
       if (prodRes.status === 'fulfilled') {
-        const list = prodRes.value?.products || prodRes.value || [];
-        setProducts(Array.isArray(list) ? list : []);
+        let list = prodRes.value?.products || prodRes.value || [];
+        list = Array.isArray(list) ? list : [];
+        list = list.map((p) => {
+          if (Array.isArray(p.sizes)) return p;
+          if (typeof p.sizes === 'string') {
+            try { return { ...p, sizes: JSON.parse(p.sizes) }; } catch (_) {}
+          }
+          if (typeof p.description === 'string' && p.description.includes('__SIZES__:')) {
+            try {
+              const raw = p.description.split('__SIZES__:')[1].trim();
+              const sizes = JSON.parse(raw);
+              const description = p.description.split('__SIZES__:')[0].trim();
+              return { ...p, sizes, description };
+            } catch (_) {}
+          }
+          return p;
+        });
+        setProducts(list);
       }
       if (catRes.status === 'fulfilled') {
         const list = catRes.value?.categories || catRes.value || [];
@@ -543,7 +575,9 @@ export default function App() {
     setUser(userData);
     setAuthVisible(false);
     setMenuOpen(false);
-    // Creators land on creator profile/dashboard path
+    if (api.getMyWallet) {
+      api.getMyWallet().then((d) => setMyWallet(d?.wallet || d)).catch(() => {});
+    }
     if (userData && isCreator(userData)) {
       setScreen('MyProfile');
       setWebPath('/me');
@@ -581,6 +615,15 @@ export default function App() {
     } catch (_) {}
   };
 
+  const playVideoFull = (product) => {
+    const url = mediaUrl(product);
+    if (!url) {
+      Alert.alert('Video', 'No media file available for this video yet.');
+      return;
+    }
+    setFullscreenVideo(url);
+  };
+
   const openCreator = async (creator) => {
     setSelectedCreator(creator);
     go('CreatorProfile', `/creator/${creator.username || creator.id}`);
@@ -613,6 +656,7 @@ export default function App() {
     setCheckoutProduct(product);
     setCheckoutStatus('awaiting');
     setCheckoutOrderId(null);
+    setCheckoutSize(null);
     setCheckoutOpen(true);
     // Phase 4: create pending purchase on backend when available
     try {
@@ -758,7 +802,8 @@ export default function App() {
   };
 
   const videos = products.filter((p) => p.product_type === 'video');
-  const shopProducts = products.filter((p) => p.product_type !== 'video');
+  const shopProducts = products.filter((p) => p.product_type === 'bundle' || p.product_type === 'photo');
+  const collectionProducts = products.filter((p) => p.product_type === 'collection');
 
   // ── Header ───────────────────────────────────────────────────────────────
   const renderHeader = () => (
@@ -997,7 +1042,6 @@ export default function App() {
     { key: 'Creators', label: 'Creators', path: '/creators' },
     { key: 'Explore', label: 'Explore', path: '/explore' },
     { key: 'Membership', label: 'Membership', path: '/membership' },
-    { key: 'Verification', label: 'Verification', path: '/verification' },
   ];
 
   const renderMainNav = () => (
@@ -1034,14 +1078,6 @@ export default function App() {
 
   const renderHome = () => (
     <View style={styles.page}>
-      <View style={styles.hero}>
-        <Text style={styles.heroTitle}>Videos from creators</Text>
-        <Text style={styles.heroSubtitle}>
-          Watch creator videos on Home. PRO creators publish videos. PLUS/PRO
-          creators list products in the Products tab.
-        </Text>
-      </View>
-
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Latest videos</Text>
@@ -1058,23 +1094,14 @@ export default function App() {
         ) : (
           <View>
             {videos.map((p) => (
-              <VideoRow key={p.id} product={p} onPress={openProduct} />
+              <VideoRow
+                key={p.id}
+                product={p}
+                onPress={openProduct}
+                onPlay={playVideoFull}
+              />
             ))}
           </View>
-        )}
-      </View>
-
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Products</Text>
-          <TouchableOpacity onPress={() => go('Products', '/products')}>
-            <Text style={styles.sectionLink}>See all</Text>
-          </TouchableOpacity>
-        </View>
-        {shopProducts.length === 0 ? (
-          <Text style={styles.emptyText}>No products listed yet.</Text>
-        ) : (
-          renderProductGrid(shopProducts.slice(0, 6))
         )}
       </View>
 
@@ -1115,7 +1142,12 @@ export default function App() {
         ) : asVideoFeed ? (
           <View>
             {list.map((p) => (
-              <VideoRow key={p.id} product={p} onPress={openProduct} />
+              <VideoRow
+                key={p.id}
+                product={p}
+                onPress={openProduct}
+                onPlay={playVideoFull}
+              />
             ))}
           </View>
         ) : (
@@ -1184,15 +1216,30 @@ export default function App() {
         {p.description ? (
           <Text style={styles.productDetailDesc}>{p.description}</Text>
         ) : null}
-        <PrimaryButton
-          title="Buy with crypto"
-          onPress={() => startPurchase(p)}
-          style={{ marginTop: 20 }}
-        />
-        <Text style={styles.checkoutHint}>
-          Phase 4: pay platform wallet. Access unlocks after on-chain verification.
-          80% creator / 20% platform.
-        </Text>
+        {p.product_type === 'video' || Number(p.price) === 0 ? (
+          <PrimaryButton
+            title="Play full screen"
+            onPress={() => playVideoFull(p)}
+            style={{ marginTop: 20 }}
+          />
+        ) : (
+          <>
+            <PrimaryButton
+              title="Buy with crypto"
+              onPress={() => startPurchase(p)}
+              style={{ marginTop: 20 }}
+            />
+            <Text style={styles.checkoutHint}>
+              Pay platform wallet. Access unlocks after on-chain verification.
+              80% creator / 20% platform.
+            </Text>
+          </>
+        )}
+        {Array.isArray(p.sizes) && p.sizes.length > 0 ? (
+          <Text style={[styles.productDetailDesc, { marginTop: 10 }]}>
+            Sizes: {p.sizes.join(' · ')}
+          </Text>
+        ) : null}
       </View>
     );
   };
@@ -1324,7 +1371,12 @@ export default function App() {
           ) : (
             <View>
               {theirVideos.map((p) => (
-                <VideoRow key={p.id} product={p} onPress={openProduct} />
+                <VideoRow
+                  key={p.id}
+                  product={p}
+                  onPress={openProduct}
+                  onPlay={playVideoFull}
+                />
               ))}
             </View>
           ))}
@@ -1430,7 +1482,12 @@ export default function App() {
           ) : (
             <View>
               {mineVideos.map((p) => (
-                <VideoRow key={p.id} product={p} onPress={openProduct} />
+                <VideoRow
+                  key={p.id}
+                  product={p}
+                  onPress={openProduct}
+                  onPlay={playVideoFull}
+                />
               ))}
             </View>
           ))}
@@ -1476,6 +1533,28 @@ export default function App() {
             label={(user.role || 'customer').toUpperCase()}
             color={isCreator(user) ? ORANGE : MUTED}
           />
+        </View>
+        <View style={[styles.dashForm, { marginTop: 16 }]}>
+          <Text style={styles.dashLabel}>Your deposit wallet</Text>
+          <Text style={styles.checkoutHint}>
+            Send crypto from an exchange or external wallet to your PornhubX
+            address. Platform balance is used for purchases (Phase 4).
+          </Text>
+          {myWallet?.address || myWallet?.sol_address || myWallet?.id ? (
+            <View style={styles.addressBox}>
+              <Text selectable style={styles.addressText}>
+                {myWallet.address ||
+                  myWallet.sol_address ||
+                  myWallet.wallet_address ||
+                  JSON.stringify(myWallet)}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.emptyText}>
+              Wallet loads after login. Re-login if empty (Worker creates it
+              automatically).
+            </Text>
+          )}
         </View>
         {isCreator(user) && (
           <PrimaryButton
@@ -1799,6 +1878,36 @@ export default function App() {
             {checkoutOrderId ? (
               <Text style={styles.checkoutHint}>Order: {checkoutOrderId}</Text>
             ) : null}
+            {Array.isArray(checkoutProduct.sizes) &&
+            checkoutProduct.sizes.length > 0 ? (
+              <>
+                <Text style={styles.checkoutLabel}>Size</Text>
+                <View style={styles.networkRow}>
+                  {checkoutProduct.sizes.map((s) => (
+                    <TouchableOpacity
+                      key={s}
+                      style={[
+                        styles.networkChip,
+                        checkoutSize === s && styles.networkChipActive,
+                      ]}
+                      onPress={() => setCheckoutSize(s)}
+                    >
+                      <Text
+                        style={[
+                          styles.networkChipText,
+                          checkoutSize === s && {
+                            color: '#000',
+                            fontWeight: '800',
+                          },
+                        ]}
+                      >
+                        {s}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            ) : null}
             <Text style={styles.checkoutLabel}>Network</Text>
             <View style={styles.networkRow}>
               {['SOL', 'USDC', 'USDT', 'ETH', 'BTC'].map((n) => (
@@ -1860,10 +1969,10 @@ export default function App() {
       case 'Videos':
         return renderProductList((p) => p.product_type === 'video', 'Videos', true);
       case 'Products':
-        return renderProductList((p) => p.product_type !== 'video', 'Products');
+        return renderProductList((p) => p.product_type === 'bundle' || p.product_type === 'photo', 'Products');
       case 'Collections':
         return renderProductList(
-          (p) => p.product_type === 'collection' || p.product_type === 'bundle',
+          (p) => p.product_type === 'collection',
           'Collections'
         );
       case 'Categories':
@@ -1962,6 +2071,33 @@ export default function App() {
       </KeyboardAvoidingView>
       {renderMenu()}
       {renderCheckout()}
+      {fullscreenVideo ? (
+        <Modal visible animationType="fade" onRequestClose={() => setFullscreenVideo(null)}>
+          <View style={styles.fsVideoWrap}>
+            <TouchableOpacity
+              style={styles.fsClose}
+              onPress={() => setFullscreenVideo(null)}
+            >
+              <Icon name="close" size={28} color="#fff" />
+            </TouchableOpacity>
+            {Platform.OS === 'web' ? (
+              // eslint-disable-next-line react/no-unknown-property
+              <video
+                src={fullscreenVideo}
+                controls
+                autoPlay
+                playsInline
+                style={{ width: '100%', height: '100%', backgroundColor: '#000' }}
+              />
+            ) : (
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ color: '#fff', marginBottom: 12 }}>Video</Text>
+                <PrimaryButton title="Close" onPress={() => setFullscreenVideo(null)} />
+              </View>
+            )}
+          </View>
+        </Modal>
+      ) : null}
     </SafeAreaView>
   );
 }
