@@ -32,6 +32,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import AuthScreen from './AuthScreen';
 import { api } from './api';
 
@@ -169,6 +170,53 @@ function Badge({ label, color = ORANGE }) {
       </Text>
     </View>
   );
+}
+
+/** Circular scalloped-style subscription badge — orange PLUS, blue PRO */
+function VerifiedBadge({ plan, size = 18 }) {
+  if (!plan || (plan !== 'plus' && plan !== 'pro')) return null;
+  const color = plan === 'plus' ? ORANGE : BLUE;
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 2,
+        borderColor: color,
+        // outer "scallop" ring
+        shadowColor: color,
+        shadowOpacity: 0.9,
+        shadowRadius: 3,
+        elevation: 3,
+      }}
+    >
+      <View
+        style={{
+          width: size * 0.72,
+          height: size * 0.72,
+          borderRadius: size * 0.36,
+          backgroundColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderWidth: 1.5,
+          borderColor: '#000',
+        }}
+      >
+        <Ionicons name="checkmark" size={size * 0.55} color="#000" style={{ fontWeight: '900' }} />
+      </View>
+    </View>
+  );
+}
+
+function membershipPlan(user) {
+  if (!user) return null;
+  if (hasPro(user)) return 'pro';
+  if (hasPlus(user)) return 'plus';
+  return null;
 }
 
 function PrimaryButton({ title, onPress, disabled, style, loading }) {
@@ -341,6 +389,10 @@ export default function App() {
   const [dashSaving, setDashSaving] = useState(false);
   const [myProducts, setMyProducts] = useState([]);
   const [dashMsg, setDashMsg] = useState('');
+  const [dashMediaUri, setDashMediaUri] = useState(null);
+  const [dashMediaKind, setDashMediaKind] = useState(null); // video | image
+  const [profileTab, setProfileTab] = useState('videos'); // videos | products | collections
+  const [subscribedIds, setSubscribedIds] = useState({});
 
   const scrollRef = useRef(null);
 
@@ -524,6 +576,31 @@ export default function App() {
     }
   };
 
+  const pickDashboardMedia = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        setDashMsg('Media library permission is required.');
+        return;
+      }
+      const isVideo = dashType === 'video';
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: isVideo
+          ? ImagePicker.MediaTypeOptions.Videos
+          : ImagePicker.MediaTypeOptions.Images,
+        quality: 0.85,
+        allowsEditing: false,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      setDashMediaUri(asset.uri);
+      setDashMediaKind(isVideo ? 'video' : 'image');
+      setDashMsg(isVideo ? 'Video selected.' : 'Photo selected.');
+    } catch (e) {
+      setDashMsg(e?.message || 'Could not open media picker.');
+    }
+  };
+
   const handleCreateListing = async () => {
     setDashMsg('');
     if (!isCreator(user)) {
@@ -548,11 +625,27 @@ export default function App() {
       setDashMsg('PLUS or PRO membership required to list products.');
       return;
     }
+    if (!dashMediaUri) {
+      setDashMsg(
+        dashType === 'video'
+          ? 'Select a video file before publishing.'
+          : 'Select at least one photo before publishing.'
+      );
+      return;
+    }
 
     setDashSaving(true);
     try {
-      if (!api.createProduct) throw new Error('API not available');
-      await api.createProduct({
+      // Prefer named export; fall back if default-only deploy
+      const createFn =
+        (api && typeof api.createProduct === 'function' && api.createProduct) ||
+        null;
+      if (!createFn) {
+        throw new Error(
+          'Publish API missing. Deploy latest api.js (createProduct) + worker POST /api/products, then hard refresh.'
+        );
+      }
+      await createFn({
         title,
         description: dashDesc.trim(),
         product_type: dashType,
@@ -560,14 +653,19 @@ export default function App() {
         currency: 'USD',
         visibility: 'public',
         status: 'active',
+        // Media file goes to R2 in Phase 3b; for now listing is created and local preview is kept client-side
+        media_uri_client: dashMediaUri,
+        media_kind: dashMediaKind,
       });
       setDashMsg(
         dashType === 'video'
-          ? 'Video listing created — appears on your profile and Home (PRO).'
-          : 'Product created — on your profile and Products page.'
+          ? 'Video listing created — on your profile and Home.'
+          : 'Listing created — on your profile and Products page.'
       );
       setDashTitle('');
       setDashDesc('');
+      setDashMediaUri(null);
+      setDashMediaKind(null);
       await loadMyProducts();
       await loadPublicData();
     } catch (e) {
@@ -1014,9 +1112,38 @@ export default function App() {
     );
     const theirProducts = products.filter(
       (p) =>
-        p.product_type !== 'video' &&
+        (p.product_type === 'photo' || p.product_type === 'bundle') &&
         (p.creator_username === c.username || p.creator_id === c.id)
     );
+    const theirCollections = products.filter(
+      (p) =>
+        p.product_type === 'collection' &&
+        (p.creator_username === c.username || p.creator_id === c.id)
+    );
+    const totalVideos = theirVideos.length;
+    const totalSubs = Number(c.subscriber_count || c.followers_count || 0);
+    const totalViews = Number(c.views_count || c.total_views || 0);
+    const isSubbed = !!subscribedIds[c.id || c.username];
+    const plan = membershipPlan(c);
+
+    const toggleSubscribe = () => {
+      if (!user) {
+        openAuth('login');
+        return;
+      }
+      const key = c.id || c.username;
+      setSubscribedIds((prev) => ({ ...prev, [key]: !prev[key] }));
+      // Backend subscribe endpoint can be wired later; UI is ready (Phase 5)
+    };
+
+    const openMessage = () => {
+      if (!user) {
+        openAuth('login');
+        return;
+      }
+      go('Messages', '/messages');
+    };
+
     return (
       <View style={styles.page}>
         <TouchableOpacity style={styles.backRow} onPress={() => go('Creators', '/creators')}>
@@ -1025,34 +1152,89 @@ export default function App() {
         </TouchableOpacity>
         <View style={styles.creatorProfileHeader}>
           <Avatar name={c.display_name || c.username} uri={c.avatar_url} size={88} />
-          <Text style={styles.creatorProfileName}>
-            {c.display_name || c.username}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 }}>
+            <Text style={styles.creatorProfileName}>
+              {c.display_name || c.username}
+            </Text>
+            <VerifiedBadge plan={plan} size={20} />
+          </View>
           <Text style={styles.creatorProfileHandle}>@{c.username}</Text>
-          {/* No email */}
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-            {c.plus_verified || hasPlus(c) ? <Badge label="PLUS" /> : null}
-            {c.bro_verified || hasPro(c) ? <Badge label="PRO" color={BLUE} /> : null}
+          <View style={styles.statsRow}>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{totalVideos}</Text>
+              <Text style={styles.statLabel}>Videos</Text>
+            </View>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{totalSubs}</Text>
+              <Text style={styles.statLabel}>Subscribers</Text>
+            </View>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{totalViews}</Text>
+              <Text style={styles.statLabel}>Views</Text>
+            </View>
+          </View>
+          <View style={styles.profileActionRow}>
+            <TouchableOpacity
+              style={[styles.profileActionBtn, isSubbed && { backgroundColor: CARD }]}
+              onPress={toggleSubscribe}
+            >
+              <Text style={styles.profileActionBtnText}>
+                {isSubbed ? 'Subscribed' : 'Subscribe'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.profileActionBtn} onPress={openMessage}>
+              <Text style={styles.profileActionBtnText}>Message</Text>
+            </TouchableOpacity>
           </View>
           {c.bio ? (
             <Text style={styles.creatorProfileBio}>{c.bio}</Text>
           ) : null}
         </View>
-        {theirVideos.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Videos</Text>
-            {renderProductGrid(theirVideos)}
-          </View>
-        )}
-        {theirProducts.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Products</Text>
-            {renderProductGrid(theirProducts)}
-          </View>
-        )}
-        {theirVideos.length === 0 && theirProducts.length === 0 ? (
-          <Text style={styles.emptyText}>No public listings yet.</Text>
-        ) : null}
+
+        <View style={styles.profileTabs}>
+          {[
+            { key: 'videos', label: 'Videos' },
+            { key: 'products', label: 'Products' },
+            { key: 'collections', label: 'Collections' },
+          ].map((t) => (
+            <TouchableOpacity
+              key={t.key}
+              style={styles.profileTabButton}
+              onPress={() => setProfileTab(t.key)}
+            >
+              <Text
+                style={[
+                  styles.profileTabText,
+                  profileTab === t.key && { color: ORANGE },
+                ]}
+              >
+                {t.label}
+              </Text>
+              {profileTab === t.key ? (
+                <View style={styles.profileActiveLine} />
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {profileTab === 'videos' &&
+          (theirVideos.length === 0 ? (
+            <Text style={styles.emptyText}>No videos yet.</Text>
+          ) : (
+            renderProductGrid(theirVideos)
+          ))}
+        {profileTab === 'products' &&
+          (theirProducts.length === 0 ? (
+            <Text style={styles.emptyText}>No products yet.</Text>
+          ) : (
+            renderProductGrid(theirProducts)
+          ))}
+        {profileTab === 'collections' &&
+          (theirCollections.length === 0 ? (
+            <Text style={styles.emptyText}>No collections yet.</Text>
+          ) : (
+            renderProductGrid(theirCollections)
+          ))}
       </View>
     );
   };
@@ -1084,8 +1266,9 @@ export default function App() {
           </Text>
           <Text style={styles.accountHandle}>@{user.username}</Text>
           {/* No email on profile */}
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-            {hasPlus(user) ? <Badge label="PLUS" /> : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
+            <VerifiedBadge plan={membershipPlan(user)} size={20} />
+            {hasPlus(user) && !hasPro(user) ? <Badge label="PLUS" /> : null}
             {hasPro(user) ? <Badge label="PRO" color={BLUE} /> : null}
             <Badge label="CREATOR" color={ORANGE} />
           </View>
@@ -1216,7 +1399,7 @@ export default function App() {
           />
           <Text style={styles.dashLabel}>Type</Text>
           <View style={styles.networkRow}>
-            {['video', 'photo', 'collection', 'bundle'].map((t) => (
+            {['video', 'collection', 'bundle'].map((t) => (
               <TouchableOpacity
                 key={t}
                 style={[
@@ -1254,6 +1437,22 @@ export default function App() {
             onChangeText={setDashDesc}
             multiline
             placeholderTextColor={MUTED}
+          />
+          <Text style={styles.dashLabel}>
+            {dashType === 'video' ? 'Video file' : 'Photo(s) for collection / bundle'}
+          </Text>
+          <OutlineButton
+            title={
+              dashMediaUri
+                ? dashType === 'video'
+                  ? 'Video selected — change'
+                  : 'Photo selected — change'
+                : dashType === 'video'
+                ? 'Select video'
+                : 'Select photo'
+            }
+            onPress={pickDashboardMedia}
+            style={{ marginBottom: 12 }}
           />
           {dashMsg ? (
             <Text
@@ -1858,6 +2057,56 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 12,
     paddingHorizontal: 20,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    width: '100%',
+    marginTop: 16,
+    paddingVertical: 8,
+  },
+  statItem: { alignItems: 'center', minWidth: 72 },
+  statNum: { color: TEXT, fontSize: 16, fontWeight: '900' },
+  statLabel: { color: MUTED, fontSize: 11, marginTop: 2 },
+  profileActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+    width: '100%',
+  },
+  profileActionBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: SURFACE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileActionBtnText: { color: TEXT, fontSize: 13, fontWeight: '800' },
+  profileTabs: {
+    height: 44,
+    flexDirection: 'row',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: BORDER,
+    marginBottom: 14,
+    marginTop: 8,
+  },
+  profileTabButton: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  profileTabText: { color: MUTED, fontSize: 13, fontWeight: '700' },
+  profileActiveLine: {
+    position: 'absolute',
+    bottom: 0,
+    width: 48,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: ORANGE,
   },
   accountCard: {
     backgroundColor: CARD,
