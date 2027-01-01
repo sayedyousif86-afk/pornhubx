@@ -1,28 +1,26 @@
 /**
  * PornhubX — Adult Digital Content Marketplace
  * Domain: pornhubx.live
- * Design: Black + Orange (professional adult marketplace)
- * Backend: Cloudflare Workers + D1 + R2 via ./api.js
  *
- * Rules enforced by this app:
- * - First visit shows 18+ age confirmation (NOT forced login)
- * - Public browsing without account
- * - Auth only for purchase, messaging, following, favorites, creator dashboard
- * - No Phantom / wallet-connect for customers
- * - No internal customer wallets
+ * - 18+ age gate, public browse
+ * - Profile menu (Pornhub-style drawer) — no email shown
+ * - Home: videos by creators
+ * - Products tab (Photos removed); Premium tab removed → Membership only
+ * - PRO membership: publish videos to profile + Home
+ * - PLUS or PRO: list products from profile + Products page
+ * - Phase 3: create product/video listings
+ * - Phase 4: crypto checkout (platform addresses, backend verify)
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Dimensions,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
-  Pressable,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -34,15 +32,11 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as ImagePicker from 'expo-image-picker';
-import { VideoView, useVideoPlayer } from 'expo-video';
 import AuthScreen from './AuthScreen';
 import { api } from './api';
 
 const SCREEN_W = Dimensions.get('window').width;
-const SCREEN_H = Dimensions.get('window').height;
 
-// ─── Brand ───────────────────────────────────────────────────────────────────
 const ORANGE = '#FF6B00';
 const ORANGE_DIM = 'rgba(255,107,0,0.15)';
 const BLACK = '#0A0A0A';
@@ -53,47 +47,13 @@ const TEXT = '#FFFFFF';
 const MUTED = '#9CA3AF';
 const SUCCESS = '#22C55E';
 const DANGER = '#EF4444';
-const BLUE = '#1D9BF0'; // secondary accent for BRO / verification page
-
+const BLUE = '#1D9BF0';
 const SHARE_ORIGIN = 'https://pornhubx.live';
-
-// ─── Theme ───────────────────────────────────────────────────────────────────
-const C = {
-  bg: BLACK,
-  surface: SURFACE,
-  card: CARD,
-  text: TEXT,
-  muted: MUTED,
-  border: BORDER,
-  accent: ORANGE,
-  accentDim: ORANGE_DIM,
-  blue: BLUE,
-  success: SUCCESS,
-  danger: DANGER,
-};
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-function timeAgo(date) {
-  if (!date) return '';
-  const seconds = Math.floor((Date.now() - new Date(date).getTime()) / 1000);
-  if (seconds < 60) return 'now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d`;
-  return new Date(date).toLocaleDateString();
-}
 
 function formatPrice(amount, currency = 'USD') {
   const n = Number(amount) || 0;
   if (currency === 'USD') return `$${n.toFixed(2)}`;
   return `${n.toFixed(4)} ${currency}`;
-}
-
-function countLabel(value) {
-  if (!value) return '0';
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(value);
 }
 
 function setWebPath(path) {
@@ -106,9 +66,7 @@ function setWebPath(path) {
   } catch (_) {}
 }
 
-// ─── Age gate storage ────────────────────────────────────────────────────────
 const AGE_KEY = 'pornhubx_age_confirmed';
-
 function getAgeConfirmed() {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -117,7 +75,6 @@ function getAgeConfirmed() {
   } catch (_) {}
   return false;
 }
-
 function setAgeConfirmed() {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -126,9 +83,29 @@ function setAgeConfirmed() {
   } catch (_) {}
 }
 
-// ─── Small UI primitives ─────────────────────────────────────────────────────
+/** Membership helpers — Pro = video publish; Plus or Pro = products */
+function isCreator(user) {
+  return user && (user.role === 'creator' || user.role === 'admin');
+}
+function hasPro(user) {
+  if (!user) return false;
+  const m = (user.membership || user.membership_tier || user.plan || '').toLowerCase();
+  return m === 'pro' || m === 'plus_pro' || !!user.pro_verified || !!user.bro_verified;
+}
+function hasPlus(user) {
+  if (!user) return false;
+  const m = (user.membership || user.membership_tier || user.plan || '').toLowerCase();
+  return m === 'plus' || m === 'pro' || m === 'plus_pro' || !!user.plus_verified || hasPro(user);
+}
+function canPublishVideo(user) {
+  return isCreator(user) && hasPro(user);
+}
+function canListProducts(user) {
+  return isCreator(user) && hasPlus(user);
+}
+
 function Icon({ name, size = 22, color }) {
-  return <Ionicons name={name} size={size} color={color || C.text} />;
+  return <Ionicons name={name} size={size} color={color || TEXT} />;
 }
 
 function Avatar({ name, size = 42, uri }) {
@@ -183,7 +160,8 @@ function Badge({ label, color = ORANGE }) {
         borderRadius: 6,
         backgroundColor: color === ORANGE ? ORANGE_DIM : 'rgba(29,155,240,0.15)',
         borderWidth: 1,
-        borderColor: color === ORANGE ? 'rgba(255,107,0,0.35)' : 'rgba(29,155,240,0.35)',
+        borderColor:
+          color === ORANGE ? 'rgba(255,107,0,0.35)' : 'rgba(29,155,240,0.35)',
       }}
     >
       <Text style={{ color, fontSize: 10, fontWeight: '800', letterSpacing: 0.4 }}>
@@ -199,11 +177,7 @@ function PrimaryButton({ title, onPress, disabled, style, loading }) {
       activeOpacity={0.85}
       onPress={onPress}
       disabled={disabled || loading}
-      style={[
-        styles.primaryBtn,
-        (disabled || loading) && { opacity: 0.5 },
-        style,
-      ]}
+      style={[styles.primaryBtn, (disabled || loading) && { opacity: 0.5 }, style]}
     >
       {loading ? (
         <ActivityIndicator color="#000" />
@@ -226,7 +200,6 @@ function OutlineButton({ title, onPress, style }) {
   );
 }
 
-// ─── Age Confirmation Screen ─────────────────────────────────────────────────
 function AgeGate({ onConfirm, onExit }) {
   return (
     <SafeAreaView style={styles.ageGate}>
@@ -237,40 +210,26 @@ function AgeGate({ onConfirm, onExit }) {
         </View>
         <Text style={styles.ageTitle}>PornhubX</Text>
         <Text style={styles.ageSubtitle}>Adult Digital Content Marketplace</Text>
-
         <View style={styles.ageWarningBox}>
           <Icon name="warning-outline" size={28} color={ORANGE} />
           <Text style={styles.ageWarningTitle}>18+ Only</Text>
           <Text style={styles.ageWarningText}>
-            This website contains adult content intended only for adults aged 18
-            or older (or the higher minimum age required by applicable law).
-            {'\n\n'}
-            By entering you confirm that you are of legal age and that you agree
-            to view adult material.
+            This website contains adult content for adults aged 18 or older (or
+            higher where required by law). By entering you confirm you are of
+            legal age.
           </Text>
         </View>
-
         <PrimaryButton
           title="I am 18 or older — Enter"
           onPress={onConfirm}
           style={{ width: '100%', marginTop: 28 }}
         />
-        <OutlineButton
-          title="Exit"
-          onPress={onExit}
-          style={{ width: '100%', marginTop: 12 }}
-        />
-        <Text style={styles.ageLegal}>
-          Age confirmation is not a substitute for legally required age
-          assurance. PornhubX prohibits illegal, non-consensual, or underage
-          content.
-        </Text>
+        <OutlineButton title="Exit" onPress={onExit} style={{ width: '100%', marginTop: 12 }} />
       </View>
     </SafeAreaView>
   );
 }
 
-// ─── Product Card ────────────────────────────────────────────────────────────
 function ProductCard({ product, onPress }) {
   const thumb =
     product.thumbnail_url ||
@@ -278,7 +237,6 @@ function ProductCard({ product, onPress }) {
     (product.thumbnail_key
       ? `${SHARE_ORIGIN}/media/${product.thumbnail_key}`
       : null);
-
   return (
     <TouchableOpacity
       activeOpacity={0.9}
@@ -291,14 +249,7 @@ function ProductCard({ product, onPress }) {
         ) : (
           <View style={[styles.productThumb, styles.productThumbPlaceholder]}>
             <Icon
-              name={
-                product.product_type === 'video'
-                  ? 'videocam'
-                  : product.product_type === 'photo' ||
-                    product.product_type === 'collection'
-                  ? 'images'
-                  : 'cube'
-              }
+              name={product.product_type === 'video' ? 'videocam' : 'cube'}
               size={28}
               color={MUTED}
             />
@@ -329,7 +280,6 @@ function ProductCard({ product, onPress }) {
   );
 }
 
-// ─── Creator Card ────────────────────────────────────────────────────────────
 function CreatorCard({ creator, onPress }) {
   return (
     <TouchableOpacity
@@ -350,79 +300,53 @@ function CreatorCard({ creator, onPress }) {
       </Text>
       <View style={styles.creatorBadges}>
         {creator.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
-        {creator.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
+        {creator.bro_verified || hasPro(creator) ? (
+          <Badge label="PRO" color={BLUE} />
+        ) : null}
       </View>
     </TouchableOpacity>
   );
 }
 
-// ─── Category Chip ───────────────────────────────────────────────────────────
-function CategoryChip({ item, selected, onPress }) {
-  return (
-    <TouchableOpacity
-      activeOpacity={0.85}
-      onPress={() => onPress?.(item)}
-      style={[
-        styles.categoryChip,
-        selected && { backgroundColor: ORANGE, borderColor: ORANGE },
-      ]}
-    >
-      <Text
-        style={[
-          styles.categoryChipText,
-          selected && { color: '#000', fontWeight: '800' },
-        ]}
-      >
-        {item.name || item}
-      </Text>
-    </TouchableOpacity>
-  );
-}
-
-// ─── Main App ────────────────────────────────────────────────────────────────
 export default function App() {
-  // ── Age gate ─────────────────────────────────────────────────────────────
   const [ageConfirmed, setAgeConfirmedState] = useState(false);
   const [ageChecked, setAgeChecked] = useState(false);
 
-  // ── Auth ─────────────────────────────────────────────────────────────────
   const [session, setSession] = useState(null);
   const [user, setUser] = useState(null);
   const [authVisible, setAuthVisible] = useState(false);
-  const [authMode, setAuthMode] = useState('login'); // login | register | creator
+  const [authMode, setAuthMode] = useState('login');
+  const [menuOpen, setMenuOpen] = useState(false);
 
-  // ── Navigation ───────────────────────────────────────────────────────────
   const [screen, setScreen] = useState('Home');
-  // Home | Videos | Photos | Categories | Collections | Creators | Explore
-  // Premium | Membership | Verification | Product | CreatorProfile
-  // Dashboard | Library | Messages | Notifications | Settings | Admin | Search
-
-  // ── Data ─────────────────────────────────────────────────────────────────
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [creators, setCreators] = useState([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchText, setSearchText] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState(null);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [selectedCreator, setSelectedCreator] = useState(null);
 
-  // ── Checkout ─────────────────────────────────────────────────────────────
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutProduct, setCheckoutProduct] = useState(null);
   const [checkoutNetwork, setCheckoutNetwork] = useState('SOL');
   const [checkoutStatus, setCheckoutStatus] = useState('idle');
-  // idle | awaiting | detected | confirming | success | failed | expired
+  const [checkoutOrderId, setCheckoutOrderId] = useState(null);
+
+  const [dashTitle, setDashTitle] = useState('');
+  const [dashPrice, setDashPrice] = useState('9.99');
+  const [dashType, setDashType] = useState('video');
+  const [dashDesc, setDashDesc] = useState('');
+  const [dashSaving, setDashSaving] = useState(false);
+  const [myProducts, setMyProducts] = useState([]);
+  const [dashMsg, setDashMsg] = useState('');
 
   const scrollRef = useRef(null);
 
-  // ── Boot: age + session restore ──────────────────────────────────────────
   useEffect(() => {
     setAgeConfirmedState(getAgeConfirmed());
     setAgeChecked(true);
-
-    // Restore login after refresh (token in localStorage via api.js)
     (async () => {
       try {
         if (!api.me) return;
@@ -431,22 +355,18 @@ export default function App() {
           setUser(data.user);
           setSession({ token: true, user_id: data.user.id });
         }
-      } catch (_) {
-        // no token or expired — stay logged out
-      }
+      } catch (_) {}
     })();
   }, []);
 
-  // ── Public data load (Phase 2: products + categories + creators) ─────────
   const loadPublicData = useCallback(async () => {
     setLoading(true);
     try {
       const [prodRes, catRes, creatorRes] = await Promise.allSettled([
-        api.getProducts?.(40) ?? Promise.resolve({ products: [] }),
+        api.getProducts?.(48) ?? Promise.resolve({ products: [] }),
         api.getCategories?.() ?? Promise.resolve({ categories: [] }),
         api.getCreators?.(40) ?? Promise.resolve({ creators: [] }),
       ]);
-
       if (prodRes.status === 'fulfilled') {
         const list = prodRes.value?.products || prodRes.value || [];
         setProducts(Array.isArray(list) ? list : []);
@@ -471,17 +391,35 @@ export default function App() {
     if (ageConfirmed) loadPublicData();
   }, [ageConfirmed, loadPublicData]);
 
+  const loadMyProducts = useCallback(async () => {
+    try {
+      if (!api.getMyProducts) return;
+      const data = await api.getMyProducts();
+      setMyProducts(data?.products || []);
+    } catch (e) {
+      console.log('myProducts', e?.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      (screen === 'Dashboard' || screen === 'MyProfile') &&
+      isCreator(user)
+    ) {
+      loadMyProducts();
+    }
+  }, [screen, user, loadMyProducts]);
+
   const onRefresh = () => {
     setRefreshing(true);
     loadPublicData();
+    if (isCreator(user)) loadMyProducts();
   };
 
-  // ── Age handlers ─────────────────────────────────────────────────────────
   const handleAgeConfirm = () => {
     setAgeConfirmed();
     setAgeConfirmedState(true);
   };
-
   const handleAgeExit = () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       window.location.href = 'https://www.google.com';
@@ -490,8 +428,8 @@ export default function App() {
     }
   };
 
-  // ── Auth helpers ─────────────────────────────────────────────────────────
   const openAuth = (mode = 'login') => {
+    setMenuOpen(false);
     setAuthMode(mode);
     setAuthVisible(true);
   };
@@ -500,6 +438,12 @@ export default function App() {
     setSession(sessionData);
     setUser(userData);
     setAuthVisible(false);
+    setMenuOpen(false);
+    // Creators land on creator profile/dashboard path
+    if (userData && isCreator(userData)) {
+      setScreen('MyProfile');
+      setWebPath('/me');
+    }
   };
 
   const handleLogout = async () => {
@@ -508,12 +452,14 @@ export default function App() {
     } catch (_) {}
     setSession(null);
     setUser(null);
+    setMenuOpen(false);
     setScreen('Home');
+    setWebPath('/');
   };
 
-  // ── Navigation ───────────────────────────────────────────────────────────
   const go = (next, path) => {
     setScreen(next);
+    setMenuOpen(false);
     if (path) setWebPath(path);
     try {
       scrollRef.current?.scrollTo?.({ y: 0, animated: false });
@@ -523,7 +469,6 @@ export default function App() {
   const openProduct = async (product) => {
     setSelectedProduct(product);
     go('Product', `/product/${product.id}`);
-    // Phase 2: refresh detail from API when available
     try {
       if (product?.id && api.getProduct) {
         const data = await api.getProduct(product.id);
@@ -534,10 +479,7 @@ export default function App() {
 
   const openCreator = async (creator) => {
     setSelectedCreator(creator);
-    go(
-      'CreatorProfile',
-      `/creator/${creator.username || creator.id}`
-    );
+    go('CreatorProfile', `/creator/${creator.username || creator.id}`);
     try {
       if (creator?.username && api.getCreator) {
         const data = await api.getCreator(creator.username);
@@ -546,20 +488,101 @@ export default function App() {
     } catch (_) {}
   };
 
-  const startPurchase = (product) => {
+  const openMyProfile = () => {
+    setMenuOpen(false);
+    if (!user) {
+      openAuth('login');
+      return;
+    }
+    if (isCreator(user)) {
+      go('MyProfile', '/me');
+    } else {
+      go('Account', '/account');
+    }
+  };
+
+  const startPurchase = async (product) => {
     if (!session || !user) {
       openAuth('login');
       return;
     }
     setCheckoutProduct(product);
     setCheckoutStatus('awaiting');
+    setCheckoutOrderId(null);
     setCheckoutOpen(true);
+    // Phase 4: create pending purchase on backend when available
+    try {
+      if (api.createPurchase) {
+        const data = await api.createPurchase({
+          product_id: product.id,
+          network: checkoutNetwork,
+        });
+        if (data?.purchase?.id) setCheckoutOrderId(data.purchase.id);
+      }
+    } catch (_) {
+      // client still shows addresses; verification is server-side
+    }
   };
 
-  // ── Header (2 rows on mobile — no overlap) ───────────────────────────────
+  const handleCreateListing = async () => {
+    setDashMsg('');
+    if (!isCreator(user)) {
+      setDashMsg('Creator account required.');
+      return;
+    }
+    const title = dashTitle.trim();
+    const price = Number(dashPrice);
+    if (!title) {
+      setDashMsg('Title is required.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      setDashMsg('Enter a valid price.');
+      return;
+    }
+    if (dashType === 'video' && !canPublishVideo(user)) {
+      setDashMsg('PRO membership required to publish videos to Home.');
+      return;
+    }
+    if (dashType !== 'video' && !canListProducts(user)) {
+      setDashMsg('PLUS or PRO membership required to list products.');
+      return;
+    }
+
+    setDashSaving(true);
+    try {
+      if (!api.createProduct) throw new Error('API not available');
+      await api.createProduct({
+        title,
+        description: dashDesc.trim(),
+        product_type: dashType,
+        price,
+        currency: 'USD',
+        visibility: 'public',
+        status: 'active',
+      });
+      setDashMsg(
+        dashType === 'video'
+          ? 'Video listing created — appears on your profile and Home (PRO).'
+          : 'Product created — on your profile and Products page.'
+      );
+      setDashTitle('');
+      setDashDesc('');
+      await loadMyProducts();
+      await loadPublicData();
+    } catch (e) {
+      setDashMsg(e?.message || 'Could not create listing.');
+    } finally {
+      setDashSaving(false);
+    }
+  };
+
+  const videos = products.filter((p) => p.product_type === 'video');
+  const shopProducts = products.filter((p) => p.product_type !== 'video');
+
+  // ── Header ───────────────────────────────────────────────────────────────
   const renderHeader = () => (
     <View style={styles.headerWrap}>
-      {/* Row 1: Logo + auth */}
       <View style={styles.headerTop}>
         <TouchableOpacity
           style={styles.logoRow}
@@ -573,26 +596,19 @@ export default function App() {
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
-          {user?.role === 'creator' || user?.role === 'admin' ? (
+          {isCreator(user) ? (
             <TouchableOpacity
               style={styles.headerIconBtn}
               onPress={() => go('Dashboard', '/dashboard')}
             >
               <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
             </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              onPress={() => openAuth('creator')}
-            >
-              <Icon name="cloud-upload-outline" size={22} color={ORANGE} />
-            </TouchableOpacity>
-          )}
+          ) : null}
 
           {user ? (
             <TouchableOpacity
               style={styles.headerAvatarBtn}
-              onPress={() => go('Settings', '/settings')}
+              onPress={() => setMenuOpen(true)}
             >
               <Avatar
                 name={user.display_name || user.username}
@@ -619,13 +635,12 @@ export default function App() {
         </View>
       </View>
 
-      {/* Row 2: Search full width */}
       <View style={styles.headerSearchRow}>
         <View style={styles.headerSearch}>
           <Icon name="search" size={16} color={MUTED} />
           <TextInput
             style={styles.headerSearchInput}
-            placeholder="Search creators, videos, photos…"
+            placeholder="Search creators, videos, products…"
             placeholderTextColor={MUTED}
             value={searchText}
             onChangeText={setSearchText}
@@ -637,16 +652,170 @@ export default function App() {
     </View>
   );
 
-  // ── Main nav ─────────────────────────────────────────────────────────────
+  // ── Pornhub-style profile menu ───────────────────────────────────────────
+  const renderMenu = () => {
+    if (!menuOpen) return null;
+    return (
+      <Modal visible animationType="fade" transparent onRequestClose={() => setMenuOpen(false)}>
+        <View style={styles.menuBackdrop}>
+          <TouchableOpacity
+            style={styles.menuDismiss}
+            activeOpacity={1}
+            onPress={() => setMenuOpen(false)}
+          />
+          <View style={styles.menuSheet}>
+            <View style={styles.menuHeader}>
+              <TouchableOpacity onPress={() => setMenuOpen(false)}>
+                <Icon name="close" size={26} color={ORANGE} />
+              </TouchableOpacity>
+              <Text style={styles.menuBrand}>
+                Porn<Text style={{ color: ORANGE }}>hub</Text>X
+              </Text>
+            </View>
+
+            {user ? (
+              <TouchableOpacity style={styles.menuProfile} onPress={openMyProfile}>
+                <Avatar
+                  name={user.display_name || user.username}
+                  uri={user.avatar_url}
+                  size={48}
+                />
+                <View style={{ marginLeft: 12, flex: 1 }}>
+                  <Text style={styles.menuName}>
+                    {user.display_name || user.username}
+                  </Text>
+                  <Text style={styles.menuSeeProfile}>
+                    {isCreator(user) ? 'See your creator profile' : 'See your profile'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.menuProfile}>
+                <Text style={styles.menuName}>Guest</Text>
+              </View>
+            )}
+
+            {isCreator(user) && !hasPro(user) ? (
+              <TouchableOpacity
+                style={styles.menuPromo}
+                onPress={() => go('Membership', '/membership')}
+              >
+                <Icon name="ribbon" size={18} color={BLUE} />
+                <Text style={styles.menuPromoText}>
+                  Upgrade to PRO to publish videos on Home
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <View style={styles.menuIconsRow}>
+              <TouchableOpacity
+                style={styles.menuIconItem}
+                onPress={() => go('Notifications', '/notifications')}
+              >
+                <View style={styles.menuIconCircle}>
+                  <Icon name="notifications-outline" size={22} color={TEXT} />
+                </View>
+                <Text style={styles.menuIconLabel}>Notifications</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuIconItem}
+                onPress={() => go('Messages', '/messages')}
+              >
+                <View style={styles.menuIconCircle}>
+                  <Icon name="chatbubble-outline" size={22} color={TEXT} />
+                </View>
+                <Text style={styles.menuIconLabel}>Inbox</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuIconItem}
+                onPress={() => {
+                  if (!isCreator(user)) {
+                    openAuth('creator');
+                    return;
+                  }
+                  go('Dashboard', '/dashboard');
+                }}
+              >
+                <View style={styles.menuIconCircle}>
+                  <Icon name="cloud-upload-outline" size={22} color={TEXT} />
+                </View>
+                <Text style={styles.menuIconLabel}>Upload</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.menuGrid}>
+              <TouchableOpacity
+                style={styles.menuTile}
+                onPress={() => go('Membership', '/membership')}
+              >
+                <Icon name="card-outline" size={20} color={TEXT} />
+                <Text style={styles.menuTileText}>Subscriptions</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuTile}
+                onPress={() => go('Library', '/library')}
+              >
+                <Icon name="heart-outline" size={20} color={TEXT} />
+                <Text style={styles.menuTileText}>Favorites</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.menuRow}
+              onPress={() => go('Account', '/account')}
+            >
+              <Icon name="settings-outline" size={20} color={TEXT} />
+              <Text style={styles.menuRowText}>Settings</Text>
+            </TouchableOpacity>
+
+            {isCreator(user) ? (
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => go('Dashboard', '/dashboard')}
+              >
+                <Icon name="grid-outline" size={20} color={ORANGE} />
+                <Text style={[styles.menuRowText, { color: ORANGE }]}>
+                  Creator dashboard
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => openAuth('creator')}
+              >
+                <Icon name="ribbon-outline" size={20} color={BLUE} />
+                <Text style={[styles.menuRowText, { color: BLUE }]}>
+                  Become a creator
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {user ? (
+              <TouchableOpacity style={styles.menuLogout} onPress={handleLogout}>
+                <Icon name="log-out-outline" size={20} color={MUTED} />
+                <Text style={styles.menuLogoutText}>Log Out</Text>
+              </TouchableOpacity>
+            ) : (
+              <PrimaryButton
+                title="Log in"
+                onPress={() => openAuth('login')}
+                style={{ marginTop: 20 }}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
   const NAV_ITEMS = [
     { key: 'Home', label: 'Home', path: '/' },
     { key: 'Videos', label: 'Videos', path: '/videos' },
-    { key: 'Photos', label: 'Photos', path: '/photos' },
+    { key: 'Products', label: 'Products', path: '/products' },
     { key: 'Categories', label: 'Categories', path: '/categories' },
     { key: 'Collections', label: 'Collections', path: '/collections' },
     { key: 'Creators', label: 'Creators', path: '/creators' },
     { key: 'Explore', label: 'Explore', path: '/explore' },
-    { key: 'Premium', label: 'Premium', path: '/premium' },
     { key: 'Membership', label: 'Membership', path: '/membership' },
     { key: 'Verification', label: 'Verification', path: '/verification' },
   ];
@@ -675,193 +844,101 @@ export default function App() {
     </ScrollView>
   );
 
-  // ── Homepage ─────────────────────────────────────────────────────────────
-  const renderHome = () => {
-    const videos = products.filter((p) => p.product_type === 'video');
-    const photos = products.filter(
-      (p) => p.product_type === 'photo' || p.product_type === 'collection'
-    );
-    const premium = products.filter(
-      (p) => p.visibility === 'premium' || p.product_type === 'bundle'
-    );
+  const renderProductGrid = (list) => (
+    <View style={styles.productGrid}>
+      {list.map((p) => (
+        <ProductCard key={p.id} product={p} onPress={openProduct} />
+      ))}
+    </View>
+  );
 
-    return (
-      <View style={styles.page}>
-        {/* Hero */}
-        <View style={styles.hero}>
-          <Text style={styles.heroTitle}>Discover Creators</Text>
-          <Text style={styles.heroSubtitle}>
-            Photos, videos, collections & exclusive content. Pay with crypto.
-            Creators keep 80%.
-          </Text>
-          <View style={styles.heroActions}>
-            <PrimaryButton
-              title="Explore Content"
-              onPress={() => go('Explore', '/explore')}
-              style={{ flex: 1 }}
-            />
-            <OutlineButton
-              title="Become a Creator"
-              onPress={() => openAuth('creator')}
-              style={{ flex: 1 }}
-            />
-          </View>
-        </View>
-
-        {/* Categories */}
-        {categories.length > 0 && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Categories</Text>
-              <TouchableOpacity onPress={() => go('Categories', '/categories')}>
-                <Text style={styles.sectionLink}>See all</Text>
-              </TouchableOpacity>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              {categories.slice(0, 12).map((cat) => (
-                <CategoryChip
-                  key={cat.id || cat.slug || cat.name}
-                  item={cat}
-                  selected={selectedCategory?.id === cat.id}
-                  onPress={(c) => {
-                    setSelectedCategory(c);
-                    go('Categories', `/categories`);
-                  }}
-                />
-              ))}
-            </ScrollView>
-          </View>
-        )}
-
-        {/* Latest uploads */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Latest Uploads</Text>
-            <TouchableOpacity onPress={() => go('Explore', '/explore')}>
-              <Text style={styles.sectionLink}>See all</Text>
-            </TouchableOpacity>
-          </View>
-          {loading && products.length === 0 ? (
-            <ActivityIndicator color={ORANGE} style={{ marginVertical: 24 }} />
-          ) : products.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No public products yet. Creators can upload from the dashboard.
-            </Text>
-          ) : (
-            <View style={styles.productGrid}>
-              {products.slice(0, 8).map((p) => (
-                <ProductCard key={p.id} product={p} onPress={openProduct} />
-              ))}
-            </View>
-          )}
-        </View>
-
-        {/* Videos */}
-        {videos.length > 0 && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Videos</Text>
-              <TouchableOpacity onPress={() => go('Videos', '/videos')}>
-                <Text style={styles.sectionLink}>See all</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.productGrid}>
-              {videos.slice(0, 4).map((p) => (
-                <ProductCard key={p.id} product={p} onPress={openProduct} />
-              ))}
-            </View>
-          </View>
-        )}
-
-        {/* Photos & collections */}
-        {photos.length > 0 && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Photos & Collections</Text>
-              <TouchableOpacity onPress={() => go('Photos', '/photos')}>
-                <Text style={styles.sectionLink}>See all</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.productGrid}>
-              {photos.slice(0, 4).map((p) => (
-                <ProductCard key={p.id} product={p} onPress={openProduct} />
-              ))}
-            </View>
-          </View>
-        )}
-
-        {/* Premium */}
-        {premium.length > 0 && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Premium</Text>
-              <TouchableOpacity onPress={() => go('Premium', '/premium')}>
-                <Text style={styles.sectionLink}>See all</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.productGrid}>
-              {premium.slice(0, 4).map((p) => (
-                <ProductCard key={p.id} product={p} onPress={openProduct} />
-              ))}
-            </View>
-          </View>
-        )}
-
-        {/* CTA for creators */}
-        <View style={styles.ctaBox}>
-          <Text style={styles.ctaTitle}>Sell your content</Text>
-          <Text style={styles.ctaText}>
-            Register as a creator, upload photos & videos, set your price.
-            PornhubX takes 20%. You receive 80% automatically in crypto.
-          </Text>
-          <PrimaryButton
-            title="Start selling"
-            onPress={() => openAuth('creator')}
-            style={{ marginTop: 16 }}
-          />
-        </View>
+  const renderHome = () => (
+    <View style={styles.page}>
+      <View style={styles.hero}>
+        <Text style={styles.heroTitle}>Videos from creators</Text>
+        <Text style={styles.heroSubtitle}>
+          Watch creator videos on Home. PRO creators publish videos. PLUS/PRO
+          creators list products in the Products tab.
+        </Text>
       </View>
-    );
-  };
 
-  // ── Filtered lists ───────────────────────────────────────────────────────
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Latest videos</Text>
+          <TouchableOpacity onPress={() => go('Videos', '/videos')}>
+            <Text style={styles.sectionLink}>See all</Text>
+          </TouchableOpacity>
+        </View>
+        {loading ? (
+          <ActivityIndicator color={ORANGE} />
+        ) : videos.length === 0 ? (
+          <Text style={styles.emptyText}>
+            No public videos yet. Creators with PRO can publish from Dashboard.
+          </Text>
+        ) : (
+          renderProductGrid(videos)
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Products</Text>
+          <TouchableOpacity onPress={() => go('Products', '/products')}>
+            <Text style={styles.sectionLink}>See all</Text>
+          </TouchableOpacity>
+        </View>
+        {shopProducts.length === 0 ? (
+          <Text style={styles.emptyText}>No products listed yet.</Text>
+        ) : (
+          renderProductGrid(shopProducts.slice(0, 6))
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Creators</Text>
+          <TouchableOpacity onPress={() => go('Creators', '/creators')}>
+            <Text style={styles.sectionLink}>See all</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          {creators.map((c) => (
+            <View key={c.id} style={{ marginRight: 10 }}>
+              <CreatorCard creator={c} onPress={openCreator} />
+            </View>
+          ))}
+        </ScrollView>
+      </View>
+    </View>
+  );
+
   const renderProductList = (filterFn, title) => {
     const list = products.filter(filterFn);
     return (
       <View style={styles.page}>
         <Text style={styles.pageTitle}>{title}</Text>
-        {loading && list.length === 0 ? (
-          <ActivityIndicator color={ORANGE} style={{ marginTop: 40 }} />
-        ) : list.length === 0 ? (
-          <Text style={styles.emptyText}>No items found.</Text>
+        {list.length === 0 ? (
+          <Text style={styles.emptyText}>Nothing here yet.</Text>
         ) : (
-          <View style={styles.productGrid}>
-            {list.map((p) => (
-              <ProductCard key={p.id} product={p} onPress={openProduct} />
-            ))}
-          </View>
+          renderProductGrid(list)
         )}
       </View>
     );
   };
 
-  // ── Product detail ───────────────────────────────────────────────────────
   const renderProduct = () => {
     const p = selectedProduct;
     if (!p) {
       return (
         <View style={styles.page}>
           <Text style={styles.emptyText}>Product not found.</Text>
-          <OutlineButton title="Back" onPress={() => go('Home', '/')} />
         </View>
       );
     }
-
     const thumb =
       p.thumbnail_url ||
       p.preview_url ||
       (p.thumbnail_key ? `${SHARE_ORIGIN}/media/${p.thumbnail_key}` : null);
-
     return (
       <View style={styles.page}>
         <TouchableOpacity
@@ -871,60 +948,56 @@ export default function App() {
           <Icon name="arrow-back" size={20} color={TEXT} />
           <Text style={styles.backText}>Back</Text>
         </TouchableOpacity>
-
         <View style={styles.productDetailMedia}>
           {thumb ? (
             <Image source={{ uri: thumb }} style={styles.productDetailImage} />
           ) : (
-            <View style={[styles.productDetailImage, styles.productThumbPlaceholder]}>
-              <Icon name="image-outline" size={48} color={MUTED} />
+            <View
+              style={[
+                styles.productDetailImage,
+                { alignItems: 'center', justifyContent: 'center' },
+              ]}
+            >
+              <Icon name="image-outline" size={40} color={MUTED} />
             </View>
           )}
         </View>
-
         <Text style={styles.productDetailTitle}>{p.title}</Text>
         <TouchableOpacity
           onPress={() =>
+            p.creator_username &&
             openCreator({
-              id: p.creator_id,
               username: p.creator_username,
               display_name: p.creator_name,
             })
           }
         >
           <Text style={styles.productDetailCreator}>
-            by @{p.creator_username || p.creator_name || 'creator'}
+            @{p.creator_username || 'creator'}
           </Text>
         </TouchableOpacity>
-
         <View style={styles.productDetailMeta}>
-          <Badge
-            label={(p.product_type || 'content').toUpperCase()}
-            color={ORANGE}
-          />
           <Text style={styles.productDetailPrice}>
             {formatPrice(p.price, p.currency)}
           </Text>
+          <Badge label={(p.product_type || 'item').toUpperCase()} />
         </View>
-
         {p.description ? (
           <Text style={styles.productDetailDesc}>{p.description}</Text>
         ) : null}
-
         <PrimaryButton
-          title={`Buy — ${formatPrice(p.price, p.currency)}`}
+          title="Buy with crypto"
           onPress={() => startPurchase(p)}
           style={{ marginTop: 20 }}
         />
         <Text style={styles.checkoutHint}>
-          Pay with SOL, USDT, USDC, ETH or BTC. No wallet connection required.
-          You keep access after payment is verified on-chain.
+          Phase 4: pay platform wallet. Access unlocks after on-chain verification.
+          80% creator / 20% platform.
         </Text>
       </View>
     );
   };
 
-  // ── Creator profile (public) ─────────────────────────────────────────────
   const renderCreatorProfile = () => {
     const c = selectedCreator;
     if (!c) {
@@ -934,265 +1007,72 @@ export default function App() {
         </View>
       );
     }
-    const creatorProducts = products.filter(
-      (p) => p.creator_id === c.id || p.creator_username === c.username
+    const theirVideos = products.filter(
+      (p) =>
+        p.product_type === 'video' &&
+        (p.creator_username === c.username || p.creator_id === c.id)
     );
-
+    const theirProducts = products.filter(
+      (p) =>
+        p.product_type !== 'video' &&
+        (p.creator_username === c.username || p.creator_id === c.id)
+    );
     return (
       <View style={styles.page}>
-        <TouchableOpacity
-          style={styles.backRow}
-          onPress={() => go('Creators', '/creators')}
-        >
+        <TouchableOpacity style={styles.backRow} onPress={() => go('Creators', '/creators')}>
           <Icon name="arrow-back" size={20} color={TEXT} />
-          <Text style={styles.backText}>Back</Text>
+          <Text style={styles.backText}>Creators</Text>
         </TouchableOpacity>
-
         <View style={styles.creatorProfileHeader}>
-          <Avatar
-            name={c.display_name || c.username}
-            uri={c.avatar_url}
-            size={88}
-          />
+          <Avatar name={c.display_name || c.username} uri={c.avatar_url} size={88} />
           <Text style={styles.creatorProfileName}>
             {c.display_name || c.username}
           </Text>
           <Text style={styles.creatorProfileHandle}>@{c.username}</Text>
-          <View style={[styles.creatorBadges, { marginTop: 10 }]}>
-            {c.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
-            {c.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
+          {/* No email */}
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            {c.plus_verified || hasPlus(c) ? <Badge label="PLUS" /> : null}
+            {c.bro_verified || hasPro(c) ? <Badge label="PRO" color={BLUE} /> : null}
           </View>
           {c.bio ? (
             <Text style={styles.creatorProfileBio}>{c.bio}</Text>
           ) : null}
-          {session ? (
-            <OutlineButton
-              title="Follow"
-              onPress={() =>
-                Alert.alert('Follow', 'Follow will be available after auth API is connected.')
-              }
-              style={{ marginTop: 16, minWidth: 120 }}
-            />
-          ) : (
-            <OutlineButton
-              title="Follow"
-              onPress={() => openAuth('login')}
-              style={{ marginTop: 16, minWidth: 120 }}
-            />
-          )}
         </View>
-
-        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>Content</Text>
-        {creatorProducts.length === 0 ? (
-          <Text style={styles.emptyText}>No public content yet.</Text>
-        ) : (
-          <View style={styles.productGrid}>
-            {creatorProducts.map((p) => (
-              <ProductCard key={p.id} product={p} onPress={openProduct} />
-            ))}
+        {theirVideos.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Videos</Text>
+            {renderProductGrid(theirVideos)}
           </View>
         )}
+        {theirProducts.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Products</Text>
+            {renderProductGrid(theirProducts)}
+          </View>
+        )}
+        {theirVideos.length === 0 && theirProducts.length === 0 ? (
+          <Text style={styles.emptyText}>No public listings yet.</Text>
+        ) : null}
       </View>
     );
   };
 
-  // ── Verification page (orange + blue) ────────────────────────────────────
-  const renderVerification = () => (
-    <View style={styles.page}>
-      <Text style={styles.pageTitle}>Verification</Text>
-      <Text style={styles.pageSubtitle}>
-        Stand out with PLUS or BRO verification. Badges appear on your profile
-        after payment and eligibility checks are complete.
-      </Text>
-
-      <View style={styles.verifyGrid}>
-        <View style={[styles.verifyCard, { borderColor: 'rgba(255,107,0,0.5)' }]}>
-          <Text style={[styles.verifyPlan, { color: ORANGE }]}>PLUS</Text>
-          <Text style={styles.verifyPrice}>Verification plan</Text>
-          <Text style={styles.verifyDesc}>
-            Orange PLUS badge on your profile and next to your username.
-            Eligibility and identity checks required before the badge is granted.
-          </Text>
-          <PrimaryButton
-            title="Get PLUS"
-            onPress={() => {
-              if (!session) openAuth('login');
-              else
-                Alert.alert(
-                  'PLUS',
-                  'PLUS verification checkout will use the live payment API.'
-                );
-            }}
-            style={{ marginTop: 16 }}
-          />
-        </View>
-
-        <View style={[styles.verifyCard, { borderColor: 'rgba(29,155,240,0.5)' }]}>
-          <Text style={[styles.verifyPlan, { color: BLUE }]}>BRO</Text>
-          <Text style={styles.verifyPrice}>Verification plan</Text>
-          <Text style={styles.verifyDesc}>
-            Blue BRO badge on your profile and next to your username.
-            Eligibility and identity checks required before the badge is granted.
-          </Text>
-          <TouchableOpacity
-            style={[styles.primaryBtn, { backgroundColor: BLUE, marginTop: 16 }]}
-            onPress={() => {
-              if (!session) openAuth('login');
-              else
-                Alert.alert(
-                  'BRO',
-                  'BRO verification checkout will use the live payment API.'
-                );
-            }}
-          >
-            <Text style={[styles.primaryBtnText, { color: '#fff' }]}>Get BRO</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <Text style={[styles.ageLegal, { marginTop: 20 }]}>
-        Verification is never granted by simply clicking a button. Payment,
-        eligibility, and required checks must complete first. The backend
-        controls verification status.
-      </Text>
-    </View>
-  );
-
-  // ── Membership ───────────────────────────────────────────────────────────
-  const renderMembership = () => (
-    <View style={styles.page}>
-      <Text style={styles.pageTitle}>Membership</Text>
-      <Text style={styles.pageSubtitle}>
-        Optional platform memberships. Separate from PLUS / BRO verification.
-      </Text>
-
-      <View style={styles.verifyGrid}>
-        <View style={styles.verifyCard}>
-          <Text style={[styles.verifyPlan, { color: ORANGE }]}>Plus</Text>
-          <Text style={styles.verifyPrice}>$15 / year</Text>
-          <Text style={styles.verifyDesc}>
-            Membership badge and enhanced account features. Does not automatically
-            grant PLUS verification.
-          </Text>
-          <PrimaryButton
-            title="Subscribe — $15/yr"
-            onPress={() => {
-              if (!session) openAuth('login');
-              else
-                Alert.alert(
-                  'Membership',
-                  'Membership checkout will use the live crypto payment flow.'
-                );
-            }}
-            style={{ marginTop: 16 }}
-          />
-        </View>
-
-        <View style={styles.verifyCard}>
-          <Text style={[styles.verifyPlan, { color: BLUE }]}>Pro</Text>
-          <Text style={styles.verifyPrice}>$25 / year</Text>
-          <Text style={styles.verifyDesc}>
-            Pro membership badge and additional discovery features. Does not
-            automatically grant BRO verification.
-          </Text>
-          <TouchableOpacity
-            style={[styles.primaryBtn, { backgroundColor: BLUE, marginTop: 16 }]}
-            onPress={() => {
-              if (!session) openAuth('login');
-              else
-                Alert.alert(
-                  'Membership',
-                  'Membership checkout will use the live crypto payment flow.'
-                );
-            }}
-          >
-            <Text style={[styles.primaryBtnText, { color: '#fff' }]}>
-              Subscribe — $25/yr
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </View>
-  );
-
-  // ── Creator dashboard (scaffold) ─────────────────────────────────────────
-  // ── Categories page ──────────────────────────────────────────────────────
-  const renderCategories = () => (
-    <View style={styles.page}>
-      <Text style={styles.pageTitle}>Categories</Text>
-      {categories.length === 0 ? (
-        <Text style={styles.emptyText}>
-          Categories will appear from the D1 database once seeded.
-        </Text>
-      ) : (
-        <View style={styles.categoryList}>
-          {categories.map((cat) => (
-            <TouchableOpacity
-              key={cat.id || cat.slug}
-              style={styles.categoryRow}
-              onPress={() => {
-                setSelectedCategory(cat);
-              }}
-            >
-              <Text style={styles.categoryRowName}>{cat.name}</Text>
-              {cat.description ? (
-                <Text numberOfLines={1} style={styles.categoryRowDesc}>
-                  {cat.description}
-                </Text>
-              ) : null}
-            </TouchableOpacity>
-          ))}
-        </View>
-      )}
-    </View>
-  );
-
-  // ── Creators page ────────────────────────────────────────────────────────
-  const renderCreators = () => (
-    <View style={styles.page}>
-      <Text style={styles.pageTitle}>Creators</Text>
-      <Text style={styles.pageSubtitle}>
-        Public creator profiles. Follow requires an account.
-      </Text>
-      {creators.length === 0 ? (
-        <Text style={styles.emptyText}>
-          Creator directory will load from the users / creator_profiles tables.
-        </Text>
-      ) : (
-        <View style={styles.creatorGrid}>
-          {creators.map((c) => (
-            <CreatorCard key={c.id} creator={c} onPress={openCreator} />
-          ))}
-        </View>
-      )}
-    </View>
-  );
-
-
-  // ── Account page (avatar top-right) ──────────────────────────────────────
-  const renderAccount = () => {
-    if (!user) {
+  /** Logged-in creator's own profile (not customer account) */
+  const renderMyProfile = () => {
+    if (!user || !isCreator(user)) {
       return (
         <View style={styles.page}>
-          <Text style={styles.pageTitle}>Account</Text>
-          <Text style={styles.emptyText}>You are browsing as a guest.</Text>
-          <PrimaryButton
-            title="Log in"
-            onPress={() => openAuth('login')}
-            style={{ marginTop: 12 }}
-          />
-          <OutlineButton
-            title="Create account"
-            onPress={() => openAuth('register')}
-            style={{ marginTop: 10 }}
-          />
+          <Text style={styles.pageTitle}>Profile</Text>
+          <Text style={styles.emptyText}>Creator account required.</Text>
+          <PrimaryButton title="Become a creator" onPress={() => openAuth('creator')} />
         </View>
       );
     }
-
+    const mineVideos = myProducts.filter((p) => p.product_type === 'video');
+    const mineShop = myProducts.filter((p) => p.product_type !== 'video');
     return (
       <View style={styles.page}>
-        <Text style={styles.pageTitle}>Account</Text>
+        <Text style={styles.pageTitle}>Creator profile</Text>
         <View style={styles.accountCard}>
           <Avatar
             name={user.display_name || user.username}
@@ -1203,122 +1083,111 @@ export default function App() {
             {user.display_name || user.username}
           </Text>
           <Text style={styles.accountHandle}>@{user.username}</Text>
-          <Text style={styles.accountMeta}>{user.email}</Text>
+          {/* No email on profile */}
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-            {user.plus_verified ? <Badge label="PLUS" color={ORANGE} /> : null}
-            {user.bro_verified ? <Badge label="BRO" color={BLUE} /> : null}
-            <Badge
-              label={(user.role || 'customer').toUpperCase()}
-              color={user.role === 'creator' ? ORANGE : MUTED}
-            />
+            {hasPlus(user) ? <Badge label="PLUS" /> : null}
+            {hasPro(user) ? <Badge label="PRO" color={BLUE} /> : null}
+            <Badge label="CREATOR" color={ORANGE} />
           </View>
         </View>
 
-        {(user.role === 'creator' || user.role === 'admin') && (
-          <PrimaryButton
-            title="Creator dashboard"
-            onPress={() => go('Dashboard', '/dashboard')}
-            style={{ marginTop: 16 }}
+        <PrimaryButton
+          title="Open dashboard / upload"
+          onPress={() => go('Dashboard', '/dashboard')}
+          style={{ marginTop: 16 }}
+        />
+        {!hasPro(user) && (
+          <OutlineButton
+            title="Get PRO to publish videos"
+            onPress={() => go('Membership', '/membership')}
+            style={{ marginTop: 10 }}
+          />
+        )}
+        {!hasPlus(user) && (
+          <OutlineButton
+            title="Get PLUS to list products"
+            onPress={() => go('Membership', '/membership')}
+            style={{ marginTop: 10 }}
           />
         )}
 
-        <OutlineButton
-          title="Membership"
-          onPress={() => go('Membership', '/membership')}
-          style={{ marginTop: 10 }}
-        />
-        <OutlineButton
-          title="Verification"
-          onPress={() => go('Verification', '/verification')}
-          style={{ marginTop: 10 }}
-        />
+        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>My videos</Text>
+        {mineVideos.length === 0 ? (
+          <Text style={styles.emptyText}>No videos yet.</Text>
+        ) : (
+          renderProductGrid(mineVideos)
+        )}
+        <Text style={[styles.sectionTitle, { marginTop: 20 }]}>My products</Text>
+        {mineShop.length === 0 ? (
+          <Text style={styles.emptyText}>No products yet.</Text>
+        ) : (
+          renderProductGrid(mineShop)
+        )}
+      </View>
+    );
+  };
 
+  const renderAccount = () => {
+    if (!user) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Account</Text>
+          <PrimaryButton title="Log in" onPress={() => openAuth('login')} />
+        </View>
+      );
+    }
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>Settings</Text>
+        <View style={styles.accountCard}>
+          <Avatar
+            name={user.display_name || user.username}
+            uri={user.avatar_url}
+            size={64}
+          />
+          <Text style={styles.accountName}>
+            {user.display_name || user.username}
+          </Text>
+          <Text style={styles.accountHandle}>@{user.username}</Text>
+          <Badge
+            label={(user.role || 'customer').toUpperCase()}
+            color={isCreator(user) ? ORANGE : MUTED}
+          />
+        </View>
+        {isCreator(user) && (
+          <PrimaryButton
+            title="Creator profile"
+            onPress={() => go('MyProfile', '/me')}
+            style={{ marginTop: 14 }}
+          />
+        )}
         <PrimaryButton
           title="Log out"
           onPress={handleLogout}
-          style={{ marginTop: 24, backgroundColor: '#3F1D1D' }}
+          style={{ marginTop: 16, backgroundColor: '#3F1D1D' }}
         />
       </View>
     );
   };
 
-  // ── Phase 3: Creator dashboard + create product ──────────────────────────
-  const [dashTitle, setDashTitle] = useState('');
-  const [dashPrice, setDashPrice] = useState('9.99');
-  const [dashType, setDashType] = useState('photo');
-  const [dashDesc, setDashDesc] = useState('');
-  const [dashSaving, setDashSaving] = useState(false);
-  const [myProducts, setMyProducts] = useState([]);
-  const [dashMsg, setDashMsg] = useState('');
-
-  const loadMyProducts = useCallback(async () => {
-    try {
-      if (!api.getMyProducts) return;
-      const data = await api.getMyProducts();
-      setMyProducts(data?.products || []);
-    } catch (e) {
-      console.log('myProducts', e?.message);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (screen === 'Dashboard' && user && (user.role === 'creator' || user.role === 'admin')) {
-      loadMyProducts();
-    }
-  }, [screen, user, loadMyProducts]);
-
-  const handleCreateProduct = async () => {
-    setDashMsg('');
-    const title = dashTitle.trim();
-    const price = Number(dashPrice);
-    if (!title) {
-      setDashMsg('Title is required.');
-      return;
-    }
-    if (!Number.isFinite(price) || price < 0) {
-      setDashMsg('Enter a valid price.');
-      return;
-    }
-    setDashSaving(true);
-    try {
-      if (!api.createProduct) {
-        throw new Error('Upload API not available. Update api.js and Worker.');
-      }
-      const data = await api.createProduct({
-        title,
-        description: dashDesc.trim(),
-        product_type: dashType,
-        price,
-        currency: 'USD',
-        visibility: 'public',
-        status: 'active',
-      });
-      setDashMsg('Product created. Media upload (R2) comes next — listing is live with placeholder.');
-      setDashTitle('');
-      setDashDesc('');
-      setDashPrice('9.99');
-      await loadMyProducts();
-      await loadPublicData();
-      if (data?.product) {
-        // stay on dashboard
-      }
-    } catch (e) {
-      setDashMsg(e?.message || 'Could not create product.');
-    } finally {
-      setDashSaving(false);
-    }
-  };
-
   const renderDashboard = () => {
-    if (!user || (user.role !== 'creator' && user.role !== 'admin')) {
+    if (!user) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Dashboard</Text>
+          <PrimaryButton title="Log in" onPress={() => openAuth('login')} />
+        </View>
+      );
+    }
+    if (!isCreator(user)) {
       return (
         <View style={styles.page}>
           <Text style={styles.pageTitle}>Creator dashboard</Text>
           <Text style={styles.emptyText}>
-            Creator account required. Register as a creator to upload and sell.
+            You are logged in as a customer. Create a creator account to upload.
           </Text>
           <PrimaryButton
-            title="Become a Creator"
+            title="Become a creator"
             onPress={() => openAuth('creator')}
             style={{ marginTop: 16 }}
           />
@@ -1330,22 +1199,24 @@ export default function App() {
       <View style={styles.page}>
         <Text style={styles.pageTitle}>Creator dashboard</Text>
         <Text style={styles.pageSubtitle}>
-          @{user.username} · Create a listing. Full R2 media upload is Phase 3b.
+          @{user.username}
+          {hasPro(user) ? ' · PRO' : ''}
+          {hasPlus(user) && !hasPro(user) ? ' · PLUS' : ''}
+          {!hasPlus(user) ? ' · No membership — upgrade to publish' : ''}
         </Text>
 
         <View style={styles.dashForm}>
           <Text style={styles.dashLabel}>Title</Text>
           <TextInput
             style={styles.searchInput}
-            placeholder="Product title"
+            placeholder="Title"
             placeholderTextColor={MUTED}
             value={dashTitle}
             onChangeText={setDashTitle}
           />
-
           <Text style={styles.dashLabel}>Type</Text>
           <View style={styles.networkRow}>
-            {['photo', 'video', 'collection', 'bundle'].map((t) => (
+            {['video', 'photo', 'collection', 'bundle'].map((t) => (
               <TouchableOpacity
                 key={t}
                 style={[
@@ -1365,56 +1236,161 @@ export default function App() {
               </TouchableOpacity>
             ))}
           </View>
-
+          <Text style={styles.dashHint}>
+            Video → needs PRO (Home + profile). Products → need PLUS or PRO.
+          </Text>
           <Text style={styles.dashLabel}>Price (USD)</Text>
           <TextInput
             style={styles.searchInput}
-            placeholder="9.99"
-            placeholderTextColor={MUTED}
             value={dashPrice}
             onChangeText={setDashPrice}
             keyboardType="decimal-pad"
+            placeholderTextColor={MUTED}
           />
-
           <Text style={styles.dashLabel}>Description</Text>
           <TextInput
-            style={[styles.searchInput, { height: 90, textAlignVertical: 'top' }]}
-            placeholder="Describe your content"
-            placeholderTextColor={MUTED}
+            style={[styles.searchInput, { height: 80, textAlignVertical: 'top' }]}
             value={dashDesc}
             onChangeText={setDashDesc}
             multiline
+            placeholderTextColor={MUTED}
           />
-
           {dashMsg ? (
-            <Text style={{ color: dashMsg.includes('created') ? SUCCESS : DANGER, marginBottom: 10 }}>
+            <Text
+              style={{
+                color: dashMsg.toLowerCase().includes('created')
+                  ? SUCCESS
+                  : DANGER,
+                marginBottom: 10,
+              }}
+            >
               {dashMsg}
             </Text>
           ) : null}
-
           <PrimaryButton
-            title="Create product"
-            onPress={handleCreateProduct}
+            title="Publish listing"
+            onPress={handleCreateListing}
             loading={dashSaving}
           />
         </View>
 
-        <Text style={[styles.sectionTitle, { marginTop: 28 }]}>My products</Text>
+        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>My listings</Text>
         {myProducts.length === 0 ? (
-          <Text style={styles.emptyText}>No products yet.</Text>
+          <Text style={styles.emptyText}>None yet.</Text>
         ) : (
-          <View style={styles.productGrid}>
-            {myProducts.map((p) => (
-              <ProductCard key={p.id} product={p} onPress={openProduct} />
-            ))}
-          </View>
+          renderProductGrid(myProducts)
         )}
       </View>
     );
   };
 
+  const renderMembership = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Membership</Text>
+      <Text style={styles.pageSubtitle}>
+        PLUS: list products. PRO: publish videos to Home + profile. Badges are
+        granted after verified payment (not by clicking alone).
+      </Text>
+      <View style={styles.verifyGrid}>
+        <View style={styles.verifyCard}>
+          <Text style={[styles.verifyPlan, { color: ORANGE }]}>PLUS</Text>
+          <Text style={styles.verifyPrice}>$15 / year</Text>
+          <Text style={styles.verifyDesc}>
+            List photos, collections and product bundles on your profile and the
+            Products page.
+          </Text>
+          <PrimaryButton
+            title="Get PLUS"
+            onPress={() => {
+              if (!user) openAuth('login');
+              else
+                Alert.alert(
+                  'Checkout',
+                  'Complete PLUS payment in crypto. Badge unlocks after backend verification.'
+                );
+            }}
+            style={{ marginTop: 14 }}
+          />
+        </View>
+        <View style={[styles.verifyCard, { borderColor: BLUE }]}>
+          <Text style={[styles.verifyPlan, { color: BLUE }]}>PRO</Text>
+          <Text style={styles.verifyPrice}>$25 / year</Text>
+          <Text style={styles.verifyDesc}>
+            Everything in PLUS, plus publish videos to your profile and the Home
+            feed.
+          </Text>
+          <PrimaryButton
+            title="Get PRO"
+            onPress={() => {
+              if (!user) openAuth('login');
+              else
+                Alert.alert(
+                  'Checkout',
+                  'Complete PRO payment in crypto. Access unlocks after backend verification.'
+                );
+            }}
+            style={{ marginTop: 14, backgroundColor: BLUE }}
+          />
+        </View>
+      </View>
+    </View>
+  );
 
-  // ── Checkout modal ───────────────────────────────────────────────────────
+  const renderVerification = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Verification</Text>
+      <Text style={styles.pageSubtitle}>
+        PLUS (orange) and BRO/PRO-style verification require completed payment
+        and eligibility — never granted by a button alone.
+      </Text>
+      <View style={styles.verifyGrid}>
+        <View style={styles.verifyCard}>
+          <Text style={[styles.verifyPlan, { color: ORANGE }]}>PLUS</Text>
+          <Text style={styles.verifyDesc}>Orange badge after verified payment.</Text>
+        </View>
+        <View style={[styles.verifyCard, { borderColor: BLUE }]}>
+          <Text style={[styles.verifyPlan, { color: BLUE }]}>BRO</Text>
+          <Text style={styles.verifyDesc}>Blue badge after verified payment.</Text>
+        </View>
+      </View>
+    </View>
+  );
+
+  const renderCategories = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Categories</Text>
+      {categories.length === 0 ? (
+        <Text style={styles.emptyText}>No categories yet.</Text>
+      ) : (
+        <View style={styles.categoryList}>
+          {categories.map((c) => (
+            <View key={c.id} style={styles.categoryRow}>
+              <Text style={styles.categoryRowName}>{c.name}</Text>
+              {c.description ? (
+                <Text style={styles.categoryRowDesc}>{c.description}</Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
+  const renderCreators = () => (
+    <View style={styles.page}>
+      <Text style={styles.pageTitle}>Creators</Text>
+      {creators.length === 0 ? (
+        <Text style={styles.emptyText}>No creators yet.</Text>
+      ) : (
+        <View style={styles.creatorGrid}>
+          {creators.map((c) => (
+            <CreatorCard key={c.id} creator={c} onPress={openCreator} />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
   const PLATFORM_ADDRESSES = {
     SOL: 'FrJz8aMQtC3NhVXghz7tsbbauTiM2ocWLb7PiwwCHhLn',
     ETH: '0x28f9BD71bA97ca92588d7233F4425314c80E8975',
@@ -1426,14 +1402,12 @@ export default function App() {
   const renderCheckout = () => {
     if (!checkoutOpen || !checkoutProduct) return null;
     const addr = PLATFORM_ADDRESSES[checkoutNetwork] || PLATFORM_ADDRESSES.SOL;
-    const amount = checkoutProduct.price;
-
     return (
       <Modal visible animationType="slide" transparent>
         <View style={styles.modalBackdrop}>
           <View style={styles.checkoutSheet}>
             <View style={styles.checkoutHeader}>
-              <Text style={styles.checkoutTitle}>Checkout</Text>
+              <Text style={styles.checkoutTitle}>Checkout (Phase 4)</Text>
               <TouchableOpacity
                 onPress={() => {
                   setCheckoutOpen(false);
@@ -1443,15 +1417,14 @@ export default function App() {
                 <Icon name="close" size={24} color={TEXT} />
               </TouchableOpacity>
             </View>
-
-            <Text style={styles.checkoutProductTitle}>
-              {checkoutProduct.title}
-            </Text>
+            <Text style={styles.checkoutProductTitle}>{checkoutProduct.title}</Text>
             <Text style={styles.checkoutAmount}>
-              {formatPrice(amount, checkoutProduct.currency)}
+              {formatPrice(checkoutProduct.price, checkoutProduct.currency)}
             </Text>
-
-            <Text style={styles.checkoutLabel}>Pay with</Text>
+            {checkoutOrderId ? (
+              <Text style={styles.checkoutHint}>Order: {checkoutOrderId}</Text>
+            ) : null}
+            <Text style={styles.checkoutLabel}>Network</Text>
             <View style={styles.networkRow}>
               {['SOL', 'USDC', 'USDT', 'ETH', 'BTC'].map((n) => (
                 <TouchableOpacity
@@ -1473,7 +1446,6 @@ export default function App() {
                 </TouchableOpacity>
               ))}
             </View>
-
             <Text style={styles.checkoutLabel}>Send exact amount to</Text>
             <View style={styles.addressBox}>
               <Text selectable style={styles.addressText}>
@@ -1481,38 +1453,24 @@ export default function App() {
               </Text>
             </View>
             <Text style={styles.checkoutHint}>
-              Pay from any external wallet or exchange. Do not connect Phantom
-              to PornhubX. Payment is credited only after on-chain verification.
-              80% goes to the creator wallet automatically; 20% is platform
-              commission.
+              External wallet only. No Phantom connect. Backend verifies amount,
+              address, network, then unlocks content and pays creator 80%.
             </Text>
-
             <Text style={styles.checkoutStatus}>
               Status:{' '}
               <Text style={{ color: ORANGE, fontWeight: '700' }}>
-                {checkoutStatus === 'awaiting'
-                  ? 'Awaiting payment'
-                  : checkoutStatus}
+                {checkoutStatus}
               </Text>
             </Text>
-
             <PrimaryButton
               title="I have sent the payment"
               onPress={() =>
                 Alert.alert(
-                  'Verification',
-                  'The backend will monitor the chain for the correct amount, address, network and confirmations. Do not mark payments successful from the client.'
+                  'Pending verification',
+                  'Do not trust the client. The Worker must confirm the chain payment before unlocking.'
                 )
               }
               style={{ marginTop: 16 }}
-            />
-            <OutlineButton
-              title="Cancel"
-              onPress={() => {
-                setCheckoutOpen(false);
-                setCheckoutStatus('idle');
-              }}
-              style={{ marginTop: 10 }}
             />
           </View>
         </View>
@@ -1520,31 +1478,18 @@ export default function App() {
     );
   };
 
-  // ── Screen router ────────────────────────────────────────────────────────
   const renderScreen = () => {
     switch (screen) {
       case 'Home':
         return renderHome();
       case 'Videos':
-        return renderProductList(
-          (p) => p.product_type === 'video',
-          'Videos'
-        );
-      case 'Photos':
-        return renderProductList(
-          (p) =>
-            p.product_type === 'photo' || p.product_type === 'collection',
-          'Photos & Collections'
-        );
+        return renderProductList((p) => p.product_type === 'video', 'Videos');
+      case 'Products':
+        return renderProductList((p) => p.product_type !== 'video', 'Products');
       case 'Collections':
         return renderProductList(
           (p) => p.product_type === 'collection' || p.product_type === 'bundle',
-          'Collections & Bundles'
-        );
-      case 'Premium':
-        return renderProductList(
-          (p) => p.visibility === 'premium' || p.product_type === 'bundle',
-          'Premium'
+          'Collections'
         );
       case 'Categories':
         return renderCategories();
@@ -1556,38 +1501,44 @@ export default function App() {
         return renderProduct();
       case 'CreatorProfile':
         return renderCreatorProfile();
-      case 'Verification':
-        return renderVerification();
-      case 'Membership':
-        return renderMembership();
+      case 'MyProfile':
+        return renderMyProfile();
+      case 'Account':
+      case 'Settings':
+        return renderAccount();
       case 'Dashboard':
         return renderDashboard();
+      case 'Membership':
+        return renderMembership();
+      case 'Verification':
+        return renderVerification();
       case 'Search':
         return (
           <View style={styles.page}>
             <Text style={styles.pageTitle}>Search</Text>
             <TextInput
               style={styles.searchInput}
-              placeholder="Creators, videos, photos, collections…"
+              placeholder="Search…"
               placeholderTextColor={MUTED}
               value={searchText}
               onChangeText={setSearchText}
-              autoFocus
             />
-            <Text style={styles.emptyText}>
-              Results will query D1 products, creators and categories.
-            </Text>
           </View>
         );
-      case 'Settings':
-      case 'Account':
-        return renderAccount();
+      case 'Library':
+      case 'Messages':
+      case 'Notifications':
+        return (
+          <View style={styles.page}>
+            <Text style={styles.pageTitle}>{screen}</Text>
+            <Text style={styles.emptyText}>Coming soon.</Text>
+          </View>
+        );
       default:
         return renderHome();
     }
   };
 
-  // ── Boot gate ────────────────────────────────────────────────────────────
   if (!ageChecked) {
     return (
       <View style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
@@ -1595,12 +1546,9 @@ export default function App() {
       </View>
     );
   }
-
   if (!ageConfirmed) {
     return <AgeGate onConfirm={handleAgeConfirm} onExit={handleAgeExit} />;
   }
-
-  // ── Auth overlay (does NOT block public browsing) ────────────────────────
   if (authVisible) {
     return (
       <AuthScreen
@@ -1612,13 +1560,11 @@ export default function App() {
     );
   }
 
-  // ── Main shell ───────────────────────────────────────────────────────────
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" backgroundColor={BLACK} />
       {renderHeader()}
       {renderMainNav()}
-
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1633,39 +1579,23 @@ export default function App() {
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={ORANGE}
-              colors={[ORANGE]}
             />
           }
         >
           {renderScreen()}
         </ScrollView>
       </KeyboardAvoidingView>
-
+      {renderMenu()}
       {renderCheckout()}
     </SafeAreaView>
   );
 }
 
-// ─── Styles ──────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: BLACK,
-  },
-  scroll: {
-    flex: 1,
-  },
-
-  // Age gate
-  ageGate: {
-    flex: 1,
-    backgroundColor: BLACK,
-    justifyContent: 'center',
-  },
-  ageGateInner: {
-    paddingHorizontal: 28,
-    alignItems: 'center',
-  },
+  safe: { flex: 1, backgroundColor: BLACK },
+  scroll: { flex: 1 },
+  ageGate: { flex: 1, backgroundColor: BLACK, justifyContent: 'center' },
+  ageGateInner: { paddingHorizontal: 28, alignItems: 'center' },
   logoMarkLarge: {
     width: 72,
     height: 72,
@@ -1677,24 +1607,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 16,
   },
-  logoLetterLarge: {
-    color: ORANGE,
-    fontSize: 28,
-    fontWeight: '900',
-    letterSpacing: 1,
-  },
-  ageTitle: {
-    color: TEXT,
-    fontSize: 28,
-    fontWeight: '900',
-    letterSpacing: 1,
-  },
-  ageSubtitle: {
-    color: MUTED,
-    fontSize: 14,
-    marginTop: 6,
-    marginBottom: 28,
-  },
+  logoLetterLarge: { color: ORANGE, fontSize: 28, fontWeight: '900' },
+  ageTitle: { color: TEXT, fontSize: 28, fontWeight: '900' },
+  ageSubtitle: { color: MUTED, fontSize: 14, marginTop: 6, marginBottom: 28 },
   ageWarningBox: {
     width: '100%',
     backgroundColor: SURFACE,
@@ -1704,12 +1619,7 @@ const styles = StyleSheet.create({
     padding: 20,
     alignItems: 'center',
   },
-  ageWarningTitle: {
-    color: ORANGE,
-    fontSize: 18,
-    fontWeight: '800',
-    marginTop: 10,
-  },
+  ageWarningTitle: { color: ORANGE, fontSize: 18, fontWeight: '800', marginTop: 10 },
   ageWarningText: {
     color: MUTED,
     fontSize: 13,
@@ -1717,15 +1627,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 10,
   },
-  ageLegal: {
-    color: '#6B7280',
-    fontSize: 11,
-    lineHeight: 16,
-    textAlign: 'center',
-    marginTop: 20,
-  },
-
-  // Header (2 rows — no overlap on mobile)
   headerWrap: {
     backgroundColor: BLACK,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -1739,12 +1640,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  logoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexShrink: 1,
-  },
+  logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   logoMark: {
     width: 32,
     height: 32,
@@ -1755,53 +1651,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoLetter: {
-    color: ORANGE,
-    fontSize: 13,
-    fontWeight: '900',
-  },
-  logoText: {
-    color: TEXT,
-    fontSize: 16,
-    fontWeight: '900',
-    letterSpacing: 0.5,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
-  },
-  headerIconBtn: {
-    padding: 6,
-  },
-  headerAvatarBtn: {
-    padding: 2,
-  },
-  headerTextBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-  },
-  headerTextBtnLabel: {
-    color: TEXT,
-    fontSize: 13,
-    fontWeight: '700',
-  },
+  logoLetter: { color: ORANGE, fontSize: 13, fontWeight: '900' },
+  logoText: { color: TEXT, fontSize: 16, fontWeight: '900' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerIconBtn: { padding: 6 },
+  headerAvatarBtn: { padding: 2 },
+  headerTextBtn: { paddingHorizontal: 8, paddingVertical: 6 },
+  headerTextBtnLabel: { color: TEXT, fontSize: 13, fontWeight: '700' },
   headerPrimaryBtn: {
     backgroundColor: ORANGE,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 16,
   },
-  headerPrimaryBtnLabel: {
-    color: '#000',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  headerSearchRow: {
-    paddingHorizontal: 12,
-    paddingTop: 2,
-  },
+  headerPrimaryBtnLabel: { color: '#000', fontSize: 13, fontWeight: '800' },
+  headerSearchRow: { paddingHorizontal: 12, paddingTop: 2 },
   headerSearch: {
     height: 40,
     borderRadius: 20,
@@ -1813,78 +1677,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     gap: 8,
   },
-  headerSearchInput: {
-    flex: 1,
-    color: TEXT,
-    fontSize: 14,
-    paddingVertical: 0,
-  },
-
-  // Main nav
+  headerSearchInput: { flex: 1, color: TEXT, fontSize: 14, paddingVertical: 0 },
   mainNav: {
     maxHeight: 44,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: BORDER,
     backgroundColor: BLACK,
   },
-  mainNavContent: {
-    paddingHorizontal: 8,
-    alignItems: 'center',
-    gap: 4,
-  },
-  navItem: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  navItemActive: {
-    borderBottomWidth: 2,
-    borderBottomColor: ORANGE,
-  },
-  navItemText: {
-    color: MUTED,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  navItemTextActive: {
-    color: ORANGE,
-    fontWeight: '800',
-  },
-
-  // Page
-  page: {
-    padding: 16,
-  },
-  pageTitle: {
-    color: TEXT,
-    fontSize: 24,
-    fontWeight: '900',
-    marginBottom: 6,
-  },
+  mainNavContent: { paddingHorizontal: 8, alignItems: 'center', gap: 4 },
+  navItem: { paddingHorizontal: 12, paddingVertical: 10 },
+  navItemActive: { borderBottomWidth: 2, borderBottomColor: ORANGE },
+  navItemText: { color: MUTED, fontSize: 13, fontWeight: '600' },
+  navItemTextActive: { color: ORANGE, fontWeight: '800' },
+  page: { padding: 16 },
+  pageTitle: { color: TEXT, fontSize: 24, fontWeight: '900', marginBottom: 6 },
   pageSubtitle: {
     color: MUTED,
     fontSize: 14,
     lineHeight: 20,
     marginBottom: 18,
   },
-  emptyText: {
-    color: MUTED,
-    fontSize: 14,
-    lineHeight: 20,
-    marginTop: 12,
-  },
-  backRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 16,
-  },
-  backText: {
-    color: TEXT,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-
-  // Buttons
+  emptyText: { color: MUTED, fontSize: 14, lineHeight: 20, marginTop: 12 },
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 },
+  backText: { color: TEXT, fontSize: 15, fontWeight: '700' },
   primaryBtn: {
     height: 46,
     borderRadius: 23,
@@ -1893,11 +1708,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 20,
   },
-  primaryBtnText: {
-    color: '#000',
-    fontSize: 15,
-    fontWeight: '800',
-  },
+  primaryBtnText: { color: '#000', fontSize: 15, fontWeight: '800' },
   outlineBtn: {
     height: 46,
     borderRadius: 23,
@@ -1907,13 +1718,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 20,
   },
-  outlineBtnText: {
-    color: TEXT,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-
-  // Hero
+  outlineBtnText: { color: TEXT, fontSize: 15, fontWeight: '700' },
   hero: {
     backgroundColor: SURFACE,
     borderRadius: 16,
@@ -1922,50 +1727,18 @@ const styles = StyleSheet.create({
     padding: 20,
     marginBottom: 24,
   },
-  heroTitle: {
-    color: TEXT,
-    fontSize: 26,
-    fontWeight: '900',
-  },
-  heroSubtitle: {
-    color: MUTED,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: 8,
-  },
-  heroActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 18,
-  },
-
-  // Sections
-  section: {
-    marginBottom: 28,
-  },
+  heroTitle: { color: TEXT, fontSize: 26, fontWeight: '900' },
+  heroSubtitle: { color: MUTED, fontSize: 14, lineHeight: 21, marginTop: 8 },
+  section: { marginBottom: 28 },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-  sectionTitle: {
-    color: TEXT,
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  sectionLink: {
-    color: ORANGE,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-
-  // Product grid
-  productGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
+  sectionTitle: { color: TEXT, fontSize: 18, fontWeight: '800' },
+  sectionLink: { color: ORANGE, fontSize: 13, fontWeight: '700' },
+  productGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   productCard: {
     width: (SCREEN_W - 44) / 2,
     backgroundColor: CARD,
@@ -1980,14 +1753,8 @@ const styles = StyleSheet.create({
     backgroundColor: SURFACE,
     position: 'relative',
   },
-  productThumb: {
-    width: '100%',
-    height: '100%',
-  },
-  productThumbPlaceholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  productThumb: { width: '100%', height: '100%' },
+  productThumbPlaceholder: { alignItems: 'center', justifyContent: 'center' },
   playBadge: {
     position: 'absolute',
     right: 8,
@@ -2008,26 +1775,10 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 6,
   },
-  priceBadgeText: {
-    color: '#000',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  productMeta: {
-    padding: 10,
-  },
-  productTitle: {
-    color: TEXT,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  productCreator: {
-    color: MUTED,
-    fontSize: 11,
-    marginTop: 4,
-  },
-
-  // Product detail
+  priceBadgeText: { color: '#000', fontSize: 11, fontWeight: '800' },
+  productMeta: { padding: 10 },
+  productTitle: { color: TEXT, fontSize: 13, fontWeight: '700' },
+  productCreator: { color: MUTED, fontSize: 11, marginTop: 4 },
   productDetailMedia: {
     width: '100%',
     aspectRatio: 16 / 10,
@@ -2036,15 +1787,8 @@ const styles = StyleSheet.create({
     backgroundColor: SURFACE,
     marginBottom: 16,
   },
-  productDetailImage: {
-    width: '100%',
-    height: '100%',
-  },
-  productDetailTitle: {
-    color: TEXT,
-    fontSize: 22,
-    fontWeight: '900',
-  },
+  productDetailImage: { width: '100%', height: '100%' },
+  productDetailTitle: { color: TEXT, fontSize: 22, fontWeight: '900' },
   productDetailCreator: {
     color: ORANGE,
     fontSize: 14,
@@ -2057,11 +1801,7 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 12,
   },
-  productDetailPrice: {
-    color: TEXT,
-    fontSize: 20,
-    fontWeight: '900',
-  },
+  productDetailPrice: { color: TEXT, fontSize: 20, fontWeight: '900' },
   productDetailDesc: {
     color: MUTED,
     fontSize: 14,
@@ -2074,25 +1814,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     marginTop: 12,
   },
-
-  // Categories
-  categoryChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: BORDER,
-    backgroundColor: SURFACE,
-    marginRight: 8,
-  },
-  categoryChipText: {
-    color: TEXT,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  categoryList: {
-    gap: 8,
-  },
+  categoryList: { gap: 8 },
   categoryRow: {
     backgroundColor: CARD,
     borderRadius: 12,
@@ -2100,23 +1822,9 @@ const styles = StyleSheet.create({
     borderColor: BORDER,
     padding: 14,
   },
-  categoryRowName: {
-    color: TEXT,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  categoryRowDesc: {
-    color: MUTED,
-    fontSize: 12,
-    marginTop: 4,
-  },
-
-  // Creators
-  creatorGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
+  categoryRowName: { color: TEXT, fontSize: 15, fontWeight: '700' },
+  categoryRowDesc: { color: MUTED, fontSize: 12, marginTop: 4 },
+  creatorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   creatorCard: {
     width: (SCREEN_W - 56) / 3,
     backgroundColor: CARD,
@@ -2133,31 +1841,16 @@ const styles = StyleSheet.create({
     marginTop: 8,
     textAlign: 'center',
   },
-  creatorHandle: {
-    color: MUTED,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  creatorBadges: {
-    flexDirection: 'row',
-    gap: 4,
-    marginTop: 6,
-  },
-  creatorProfileHeader: {
-    alignItems: 'center',
-    paddingVertical: 12,
-  },
+  creatorHandle: { color: MUTED, fontSize: 11, marginTop: 2 },
+  creatorBadges: { flexDirection: 'row', gap: 4, marginTop: 6 },
+  creatorProfileHeader: { alignItems: 'center', paddingVertical: 12 },
   creatorProfileName: {
     color: TEXT,
     fontSize: 22,
     fontWeight: '900',
     marginTop: 12,
   },
-  creatorProfileHandle: {
-    color: MUTED,
-    fontSize: 14,
-    marginTop: 4,
-  },
+  creatorProfileHandle: { color: MUTED, fontSize: 14, marginTop: 4 },
   creatorProfileBio: {
     color: MUTED,
     fontSize: 14,
@@ -2166,60 +1859,6 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingHorizontal: 20,
   },
-
-  // Verification / Membership
-  verifyGrid: {
-    gap: 14,
-  },
-  verifyCard: {
-    backgroundColor: CARD,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: BORDER,
-    padding: 20,
-  },
-  verifyPlan: {
-    fontSize: 22,
-    fontWeight: '900',
-    letterSpacing: 1,
-  },
-  verifyPrice: {
-    color: TEXT,
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  verifyDesc: {
-    color: MUTED,
-    fontSize: 13,
-    lineHeight: 19,
-    marginTop: 10,
-  },
-
-  // Dashboard
-  dashGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginTop: 8,
-  },
-  dashTile: {
-    width: (SCREEN_W - 52) / 2,
-    backgroundColor: CARD,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: BORDER,
-    padding: 16,
-    alignItems: 'center',
-    gap: 8,
-  },
-  dashTileLabel: {
-    color: TEXT,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-
-  // Account
   accountCard: {
     backgroundColor: CARD,
     borderRadius: 16,
@@ -2240,11 +1879,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 4,
   },
-  accountMeta: {
-    color: MUTED,
-    fontSize: 13,
-    marginTop: 6,
-  },
   dashForm: {
     backgroundColor: SURFACE,
     borderRadius: 16,
@@ -2259,30 +1893,28 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     marginTop: 4,
   },
-
-  // CTA
-  ctaBox: {
-    backgroundColor: SURFACE,
+  dashHint: { color: '#6B7280', fontSize: 11, marginBottom: 8, lineHeight: 16 },
+  verifyGrid: { gap: 14 },
+  verifyCard: {
+    backgroundColor: CARD,
     borderRadius: 16,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: BORDER,
     padding: 20,
-    marginTop: 8,
-    marginBottom: 20,
   },
-  ctaTitle: {
+  verifyPlan: { fontSize: 22, fontWeight: '900', letterSpacing: 1 },
+  verifyPrice: {
     color: TEXT,
-    fontSize: 18,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 6,
   },
-  ctaText: {
+  verifyDesc: {
     color: MUTED,
     fontSize: 13,
-    lineHeight: 20,
-    marginTop: 8,
+    lineHeight: 19,
+    marginTop: 10,
   },
-
-  // Search
   searchInput: {
     height: 46,
     borderRadius: 12,
@@ -2292,10 +1924,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     color: TEXT,
     fontSize: 15,
-    marginBottom: 16,
+    marginBottom: 12,
   },
-
-  // Checkout modal
+  networkRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  networkChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: CARD,
+  },
+  networkChipActive: { backgroundColor: ORANGE, borderColor: ORANGE },
+  networkChipText: { color: TEXT, fontSize: 12, fontWeight: '700' },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.75)',
@@ -2316,15 +1957,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-  checkoutTitle: {
-    color: TEXT,
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  checkoutProductTitle: {
-    color: MUTED,
-    fontSize: 14,
-  },
+  checkoutTitle: { color: TEXT, fontSize: 18, fontWeight: '800' },
+  checkoutProductTitle: { color: MUTED, fontSize: 14 },
   checkoutAmount: {
     color: TEXT,
     fontSize: 28,
@@ -2339,29 +1973,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     marginTop: 8,
   },
-  networkRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 8,
-  },
-  networkChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: BORDER,
-    backgroundColor: CARD,
-  },
-  networkChipActive: {
-    backgroundColor: ORANGE,
-    borderColor: ORANGE,
-  },
-  networkChipText: {
-    color: TEXT,
-    fontSize: 12,
-    fontWeight: '700',
-  },
   addressBox: {
     backgroundColor: CARD,
     borderRadius: 10,
@@ -2374,9 +1985,92 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-  checkoutStatus: {
-    color: MUTED,
-    fontSize: 13,
-    marginTop: 14,
+  checkoutStatus: { color: MUTED, fontSize: 13, marginTop: 14 },
+  // Menu
+  menuBackdrop: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.55)' },
+  menuDismiss: { flex: 1 },
+  menuSheet: {
+    width: Math.min(SCREEN_W * 0.86, 360),
+    backgroundColor: '#0E0E0E',
+    borderLeftWidth: 1,
+    borderColor: BORDER,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 28,
   },
+  menuHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  menuBrand: { color: TEXT, fontSize: 18, fontWeight: '900' },
+  menuProfile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  menuName: { color: TEXT, fontSize: 16, fontWeight: '800' },
+  menuSeeProfile: { color: MUTED, fontSize: 12, marginTop: 2 },
+  menuPromo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: BLUE,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 16,
+  },
+  menuPromoText: { color: TEXT, fontSize: 12, flex: 1, fontWeight: '600' },
+  menuIconsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  menuIconItem: { alignItems: 'center', width: '30%' },
+  menuIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: CARD,
+    borderWidth: 1,
+    borderColor: BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  menuIconLabel: { color: MUTED, fontSize: 11, fontWeight: '600' },
+  menuGrid: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  menuTile: {
+    flex: 1,
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 14,
+    alignItems: 'center',
+    gap: 8,
+  },
+  menuTileText: { color: TEXT, fontSize: 12, fontWeight: '700' },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: CARD,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 14,
+    marginBottom: 10,
+  },
+  menuRowText: { color: TEXT, fontSize: 15, fontWeight: '700' },
+  menuLogout: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 20,
+  },
+  menuLogoutText: { color: MUTED, fontSize: 14, fontWeight: '700' },
 });
