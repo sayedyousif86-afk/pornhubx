@@ -278,6 +278,53 @@ function AgeGate({ onConfirm, onExit }) {
   );
 }
 
+
+function useVideoThumb(url) {
+  const [thumb, setThumb] = React.useState(null);
+  React.useEffect(() => {
+    if (!url || Platform.OS !== 'web') {
+      setThumb(null);
+      return;
+    }
+    let cancelled = false;
+    const v = document.createElement('video');
+    v.crossOrigin = 'anonymous';
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    const capture = () => {
+      try {
+        if (cancelled || !v.videoWidth) return;
+        const c = document.createElement('canvas');
+        c.width = v.videoWidth;
+        c.height = v.videoHeight;
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        const data = c.toDataURL('image/jpeg', 0.72);
+        if (!cancelled) setThumb(data);
+      } catch (_) {}
+    };
+    v.addEventListener('loadeddata', () => {
+      try {
+        if (v.currentTime < 0.05) v.currentTime = 0.25;
+        else capture();
+      } catch (_) {
+        capture();
+      }
+    });
+    v.addEventListener('seeked', capture);
+    v.src = url;
+    return () => {
+      cancelled = true;
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      } catch (_) {}
+    };
+  }, [url]);
+  return thumb;
+}
+
 function mediaUrl(product) {
   if (!product) return null;
   if (product.thumbnail_url) return product.thumbnail_url;
@@ -352,33 +399,20 @@ function ProductCard({ product, onPress }) {
 
 /** Pornhub-style full-width video row for Home / Videos / profile */
 
+
 function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
+  const thumb = useVideoThumb(media);
   const views = product.views_count ?? product.view_count ?? 0;
-  const creatorName =
-    product.creator_name || product.creator_username || 'Creator';
   const creatorHandle = product.creator_username
     ? `@${product.creator_username}`
-    : creatorName;
+    : product.creator_name || 'Creator';
 
   const videoRef = React.useRef(null);
   const [playing, setPlaying] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
-  const [progress, setProgress] = React.useState(0);
 
-  const shareVideo = async () => {
-    const url = `${SHARE_ORIGIN}/watch/${product.id}`;
-    try {
-      if (typeof navigator !== 'undefined' && navigator.share) {
-        await navigator.share({ title: product.title || 'PornhubX', url });
-      } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(url);
-        Alert.alert('Link copied', url);
-      }
-    } catch (_) {}
-  };
-
-  const playInline = async () => {
+  const playPreviewInCard = async () => {
     if (!media) {
       Alert.alert('Video', 'No media file available yet.');
       return;
@@ -394,141 +428,76 @@ function VideoRow({ product, onPlay, onCreator }) {
     }
     try {
       setLoading(true);
-      setProgress(0.08);
-      el.muted = false;
+      el.muted = true; // preview muted like many feeds
       const p = el.play();
       if (p && p.then) await p;
       setPlaying(true);
       setLoading(false);
-      setProgress(0);
-    } catch (e) {
+    } catch (_) {
       setLoading(false);
-      setProgress(0);
-      // fallback to watch page
       onPlay?.(product);
     }
   };
 
-  const openWatchPage = () => onPlay?.(product);
-
-  // web-only progress while buffering
-  React.useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    const el = videoRef.current;
-    if (!el) return;
-    const onWaiting = () => {
-      setLoading(true);
-      setProgress(0.15);
-    };
-    const onPlaying = () => {
-      setLoading(false);
-      setProgress(0);
-      setPlaying(true);
-    };
-    const onPause = () => setPlaying(false);
-    const onTime = () => {
-      if (el.duration && isFinite(el.duration)) {
-        setProgress(el.currentTime / el.duration);
-      }
-    };
-    el.addEventListener('waiting', onWaiting);
-    el.addEventListener('playing', onPlaying);
-    el.addEventListener('pause', onPause);
-    el.addEventListener('timeupdate', onTime);
-    return () => {
-      el.removeEventListener('waiting', onWaiting);
-      el.removeEventListener('playing', onPlaying);
-      el.removeEventListener('pause', onPause);
-      el.removeEventListener('timeupdate', onTime);
-    };
-  }, [media]);
+  const openWatchPage = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    onPlay?.(product);
+  };
 
   return (
     <View style={styles.videoRow}>
-      <View style={styles.videoRowThumb}>
-        {/* Orange load / progress line (Pornhub-style) */}
-        {(loading || (playing && progress > 0 && progress < 1)) && (
-          <View style={styles.videoProgressTrack}>
-            <View
-              style={[
-                styles.videoProgressFill,
-                {
-                  width: `${Math.max(8, Math.min(100, (loading ? 0.35 : progress) * 100))}%`,
-                },
-              ]}
-            />
-          </View>
-        )}
+      {/* Card media: tap anywhere = inline preview */}
+      <TouchableOpacity
+        activeOpacity={0.95}
+        onPress={playPreviewInCard}
+        style={styles.videoRowThumb}
+      >
+        {loading ? <View style={styles.videoProgressTrack}><View style={[styles.videoProgressFill, { width: '40%' }]} /></View> : null}
+
+        {/* Prefer captured JPEG frame so Home is never pure black */}
+        {thumb && !playing ? (
+          <Image source={{ uri: thumb }} style={styles.videoRowImage} resizeMode="cover" />
+        ) : null}
 
         {media && Platform.OS === 'web' ? (
-          <div
+          <video
+            ref={(node) => {
+              videoRef.current = node;
+            }}
+            src={media}
+            muted
+            playsInline
+            preload="metadata"
+            crossOrigin="anonymous"
             style={{
               width: '100%',
               height: '100%',
-              backgroundColor: '#111',
-              position: 'relative',
-              overflow: 'hidden',
+              objectFit: 'cover',
+              backgroundColor: '#1a1a1a',
+              position: thumb && !playing ? 'absolute' : 'relative',
+              opacity: playing || !thumb ? 1 : 0,
               borderRadius: 10,
             }}
-          >
-            <video
-              ref={(node) => {
-                videoRef.current = node;
-              }}
-              src={media}
-              muted
-              playsInline
-              preload="metadata"
-              crossOrigin="anonymous"
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                backgroundColor: '#111',
-              }}
-              onLoadedData={(e) => {
-                try {
-                  // seek tiny bit so first frame paints (fixes black tile)
-                  const v = e.target;
-                  if (v && v.currentTime === 0) {
-                    v.currentTime = 0.1;
-                  }
-                } catch (_) {}
-              }}
-            />
-          </div>
-        ) : media ? (
+          />
+        ) : !thumb && media ? (
           <Image source={{ uri: media }} style={styles.videoRowImage} />
-        ) : (
+        ) : !thumb ? (
           <View style={[styles.videoRowImage, styles.productThumbPlaceholder]}>
-            <Icon name="play-circle" size={48} color={MUTED} />
+            <Icon name="videocam" size={40} color={MUTED} />
           </View>
-        )}
+        ) : null}
 
-        {!playing && (
-          <TouchableOpacity
-            style={styles.videoRowPlayCenter}
-            onPress={playInline}
-            activeOpacity={0.85}
-          >
-            <View style={styles.videoRowPlayCircle}>
-              <Icon name="play" size={28} color="#fff" />
-            </View>
-          </TouchableOpacity>
-        )}
+        {/* Play button ONLY opens full watch page */}
+        <TouchableOpacity
+          style={styles.videoRowPlayFab}
+          onPress={openWatchPage}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <Icon name="play" size={18} color="#fff" />
+        </TouchableOpacity>
+      </TouchableOpacity>
 
-        {playing && (
-          <TouchableOpacity
-            style={styles.videoExpandBtn}
-            onPress={openWatchPage}
-            activeOpacity={0.85}
-          >
-            <Icon name="expand-outline" size={18} color="#fff" />
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* Pornhub-style text: creator · views, then title (no avatar circle) */}
+      {/* Creator · views (no circle avatar) */}
       <TouchableOpacity
         onPress={() =>
           onCreator?.({
@@ -537,33 +506,19 @@ function VideoRow({ product, onPlay, onCreator }) {
             display_name: product.creator_name,
           })
         }
-        activeOpacity={0.85}
       >
         <Text numberOfLines={1} style={styles.videoCreatorLine}>
           {creatorHandle}
-          <Text style={styles.videoDotMeta}>
-            {'  ·  '}
-            {views} views
-          </Text>
+          <Text style={styles.videoDotMeta}>{`  ·  ${views} views`}</Text>
         </Text>
       </TouchableOpacity>
 
-      <TouchableOpacity onPress={openWatchPage} activeOpacity={0.9}>
+      {/* Title */}
+      <TouchableOpacity onPress={openWatchPage}>
         <Text numberOfLines={2} style={styles.videoRowTitle}>
           {product.title || 'Untitled'}
         </Text>
       </TouchableOpacity>
-
-      <View style={styles.videoFooterActions}>
-        <TouchableOpacity style={styles.videoShareBtn} onPress={shareVideo}>
-          <Icon name="share-outline" size={18} color={TEXT} />
-          <Text style={styles.videoShareText}>Share</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.videoShareBtn} onPress={openWatchPage}>
-          <Icon name="open-outline" size={18} color={TEXT} />
-          <Text style={styles.videoShareText}>Open</Text>
-        </TouchableOpacity>
-      </View>
     </View>
   );
 }
@@ -2784,12 +2739,13 @@ const styles = StyleSheet.create({
     aspectRatio: 16 / 9,
     borderRadius: 10,
     overflow: 'hidden',
-    backgroundColor: SURFACE,
+    backgroundColor: '#1a1a1a',
     position: 'relative',
   },
   videoRowImage: {
     width: '100%',
     height: '100%',
+    backgroundColor: '#1a1a1a',
   },
   videoRowPlay: {
     position: 'absolute',
