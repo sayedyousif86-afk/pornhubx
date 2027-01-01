@@ -15,5 +15,11 @@
       "database_name": "pornhubx-db",
       "database_id": "5855fd82-752b-4c1b-92c2-ecb4a2870773"
     }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "pornhubx-media"
+    }
   ]
 }
