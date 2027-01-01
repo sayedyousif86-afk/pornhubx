@@ -641,6 +641,9 @@ async function handleLogin(request, env) {
 
   // Ensure creator wallet exists (for older accounts)
   let wallet = null;
+  // Ensure deposit wallet exists for any user
+  try { await ensureUserWallet(env, row.id); } catch (_) {}
+
   if (row.role === "creator" || row.role === "admin") {
     wallet = await ensureCreatorWallet(env, row.id);
   }
@@ -749,7 +752,6 @@ async function handleCreateProduct(request, env) {
   }
 
   const title = String(body.title || "").trim().slice(0, 200);
-  const description = String(body.description || "").trim().slice(0, 5000);
   const productType = String(body.product_type || "photo").toLowerCase();
   const price = Number(body.price);
   const currency = String(body.currency || "USD").slice(0, 10);
@@ -772,6 +774,10 @@ async function handleCreateProduct(request, env) {
   const thumbnailKey = body.thumbnail_key ? String(body.thumbnail_key).slice(0, 500) : null;
   const previewKey = body.preview_key ? String(body.preview_key).slice(0, 500) : null;
   const sizesJson = body.sizes ? JSON.stringify(body.sizes) : null;
+  let description = String(body.description || "").trim().slice(0, 4800);
+  if (sizesJson) {
+    description = `${description}\n\n__SIZES__:${sizesJson}`.slice(0, 5000);
+  }
 
   // Prefer columns that exist; ignore unknown column errors for sizes
   try {
