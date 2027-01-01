@@ -695,7 +695,9 @@ export default function App() {
       Alert.alert('Video', 'No media file available for this video yet.');
       return;
     }
+    setSelectedProduct(product);
     setFullscreenVideo(url);
+    go('VideoWatch', `/watch/${product.id}`);
   };
 
   const openCreator = async (creator) => {
@@ -2034,6 +2036,162 @@ export default function App() {
     );
   };
 
+
+  const renderVideoWatch = () => {
+    const p = selectedProduct;
+    const url = fullscreenVideo || mediaUrl(p);
+    if (!p || !url) {
+      return (
+        <View style={styles.page}>
+          <TouchableOpacity style={styles.backRow} onPress={() => go('Home', '/')}>
+            <Icon name="arrow-back" size={20} color={TEXT} />
+            <Text style={styles.backText}>Back</Text>
+          </TouchableOpacity>
+          <Text style={styles.emptyText}>Video not available.</Text>
+        </View>
+      );
+    }
+
+    const views = p.views_count ?? p.view_count ?? 0;
+    const creatorName = p.creator_name || p.creator_username || 'Creator';
+    const isSubbed = !!subscribedIds[p.creator_id || p.creator_username];
+
+    const shareWatch = async () => {
+      const link = `${SHARE_ORIGIN}/watch/${p.id}`;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.share) {
+          await navigator.share({ title: p.title || 'PornhubX', url: link });
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(link);
+          Alert.alert('Link copied', link);
+        }
+      } catch (_) {}
+    };
+
+    return (
+      <View style={styles.watchPage}>
+        <View style={styles.watchTopBar}>
+          <TouchableOpacity
+            style={styles.fsBackBtn}
+            onPress={() => {
+              setFullscreenVideo(null);
+              go('Home', '/');
+            }}
+          >
+            <Icon name="arrow-back" size={22} color="#fff" />
+            <Text style={styles.fsBackText}>Back</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.watchPlayer}>
+          {Platform.OS === 'web' ? (
+            <div style={{ width: '100%', height: '100%', background: '#000' }}>
+              <video
+                key={url}
+                src={url}
+                controls
+                autoPlay
+                playsInline
+                style={{ width: '100%', height: '100%', backgroundColor: '#000' }}
+              />
+            </div>
+          ) : (
+            <View style={styles.fsNativeFallback}>
+              <Text style={{ color: '#fff' }}>Video</Text>
+            </View>
+          )}
+        </View>
+
+        <ScrollView
+          style={styles.watchMetaScroll}
+          contentContainerStyle={{ paddingBottom: 40 }}
+        >
+          <Text style={styles.watchTitle}>{p.title || 'Untitled'}</Text>
+          <Text style={styles.watchViews}>
+            {views} views
+            {p.created_at
+              ? ` · ${new Date(p.created_at).toLocaleDateString()}`
+              : ''}
+          </Text>
+
+          <View style={styles.watchActions}>
+            <TouchableOpacity style={styles.watchActionBtn} onPress={shareWatch}>
+              <Icon name="share-outline" size={22} color={TEXT} />
+              <Text style={styles.watchActionLabel}>Share</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.watchActionBtn}
+              onPress={() => Alert.alert('Saved', 'Favorites coming soon')}
+            >
+              <Icon name="heart-outline" size={22} color={TEXT} />
+              <Text style={styles.watchActionLabel}>Save</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.watchActionBtn}
+              onPress={() => {
+                try {
+                  const el = document.querySelector('.watch-video-el') || document.querySelector('video');
+                  if (el?.requestFullscreen) el.requestFullscreen();
+                  else if (el?.webkitEnterFullscreen) el.webkitEnterFullscreen();
+                } catch (_) {}
+              }}
+            >
+              <Icon name="expand-outline" size={22} color={TEXT} />
+              <Text style={styles.watchActionLabel}>Full screen</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.watchCreatorBlock}>
+            <TouchableOpacity
+              style={styles.videoCreatorIdentity}
+              onPress={() =>
+                openCreator({
+                  id: p.creator_id,
+                  username: p.creator_username,
+                  display_name: p.creator_name,
+                })
+              }
+            >
+              <Avatar name={creatorName} size={44} uri={p.creator_avatar_url} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.videoCreatorName}>{creatorName}</Text>
+                <Text style={styles.videoCreatorMeta}>
+                  {p.creator_username ? `@${p.creator_username}` : 'Creator'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.watchSubBtn,
+                isSubbed && {
+                  backgroundColor: CARD,
+                  borderWidth: 1,
+                  borderColor: BORDER,
+                },
+              ]}
+              onPress={() => {
+                if (!user) {
+                  openAuth('login');
+                  return;
+                }
+                const key = p.creator_id || p.creator_username;
+                setSubscribedIds((prev) => ({ ...prev, [key]: !prev[key] }));
+              }}
+            >
+              <Text style={[styles.watchSubBtnText, isSubbed && { color: TEXT }]}>
+                {isSubbed ? 'Subscribed' : 'Subscribe'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {p.description ? (
+            <Text style={styles.watchDesc}>{p.description}</Text>
+          ) : null}
+        </ScrollView>
+      </View>
+    );
+  };
+
   const renderScreen = () => {
     switch (screen) {
       case 'Home':
@@ -2055,6 +2213,8 @@ export default function App() {
         return renderProductList(() => true, 'Explore');
       case 'Product':
         return renderProduct();
+      case 'VideoWatch':
+        return renderVideoWatch();
       case 'CreatorProfile':
         return renderCreatorProfile();
       case 'MyProfile':
@@ -2113,6 +2273,15 @@ export default function App() {
         onClose={() => setAuthVisible(false)}
         onSwitchMode={setAuthMode}
       />
+    );
+  }
+
+  if (screen === 'VideoWatch') {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar barStyle="light-content" backgroundColor={BLACK} />
+        {renderVideoWatch()}
+      </SafeAreaView>
     );
   }
 
@@ -2222,6 +2391,79 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: BLACK },
   scroll: { flex: 1 },
+  watchPage: { flex: 1, backgroundColor: BLACK },
+  watchTopBar: {
+    height: 48,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BLACK,
+  },
+  watchPlayer: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    backgroundColor: '#000',
+  },
+  watchMetaScroll: { flex: 1, backgroundColor: BLACK },
+  watchTitle: {
+    color: TEXT,
+    fontSize: 17,
+    fontWeight: '800',
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    lineHeight: 24,
+  },
+  watchViews: {
+    color: MUTED,
+    fontSize: 13,
+    paddingHorizontal: 14,
+    marginTop: 6,
+  },
+  watchActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    marginTop: 14,
+  },
+  watchActionBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
+    backgroundColor: SURFACE,
+    borderWidth: 1,
+    borderColor: BORDER,
+    minWidth: 72,
+  },
+  watchActionLabel: {
+    color: TEXT,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  watchCreatorBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    marginTop: 18,
+    gap: 12,
+  },
+  watchSubBtn: {
+    backgroundColor: ORANGE,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  watchSubBtnText: { color: '#000', fontSize: 13, fontWeight: '800' },
+  watchDesc: {
+    color: MUTED,
+    fontSize: 14,
+    lineHeight: 21,
+    paddingHorizontal: 14,
+    marginTop: 16,
+  },
   sizeLine: {
     color: ORANGE,
     fontSize: 11,
