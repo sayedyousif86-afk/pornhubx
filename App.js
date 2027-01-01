@@ -400,63 +400,93 @@ function ProductCard({ product, onPress }) {
 /** Pornhub-style full-width video row for Home / Videos / profile */
 
 
+
 function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
   const thumb = useVideoThumb(media);
   const views = product.views_count ?? product.view_count ?? 0;
-  const creatorHandle = product.creator_username
-    ? `@${product.creator_username}`
-    : product.creator_name || 'Creator';
+  const creatorHandle =
+    (product.creator_username && String(product.creator_username).trim()) ||
+    (product.creator_name && String(product.creator_name).trim()) ||
+    (product.username && String(product.username).trim()) ||
+    'Creator';
+  const creatorLabel = creatorHandle.startsWith('@')
+    ? creatorHandle
+    : `@${creatorHandle}`;
 
+  const cardRef = React.useRef(null);
   const videoRef = React.useRef(null);
-  const [playing, setPlaying] = React.useState(false);
-  const [loading, setLoading] = React.useState(false);
+  const [inView, setInView] = React.useState(false);
+  const [previewing, setPreviewing] = React.useState(false);
 
-  const playPreviewInCard = async () => {
-    if (!media) {
-      Alert.alert('Video', 'No media file available yet.');
-      return;
-    }
-    if (Platform.OS !== 'web') {
-      onPlay?.(product);
-      return;
-    }
+  // Auto muted preview when card is on screen (scroll up/down)
+  React.useEffect(() => {
+    if (Platform.OS !== 'web' || !media) return undefined;
+    const node = cardRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        setInView(!!entry?.isIntersecting && entry.intersectionRatio > 0.45);
+      },
+      { threshold: [0, 0.45, 0.7] }
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [media]);
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return;
     const el = videoRef.current;
-    if (!el) {
-      onPlay?.(product);
-      return;
-    }
-    try {
-      setLoading(true);
-      el.muted = true; // preview muted like many feeds
-      const p = el.play();
-      if (p && p.then) await p;
-      setPlaying(true);
-      setLoading(false);
-    } catch (_) {
-      setLoading(false);
-      onPlay?.(product);
-    }
-  };
+    if (!el) return;
+    let cancelled = false;
+    const run = async () => {
+      try {
+        if (inView) {
+          el.muted = true;
+          el.playsInline = true;
+          const p = el.play();
+          if (p && p.then) await p;
+          if (!cancelled) setPreviewing(true);
+        } else {
+          el.pause();
+          if (!cancelled) setPreviewing(false);
+        }
+      } catch (_) {
+        if (!cancelled) setPreviewing(false);
+      }
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [inView, media]);
 
-  const openWatchPage = (e) => {
-    if (e && e.stopPropagation) e.stopPropagation();
+  const openWatchPage = () => {
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+      } catch (_) {}
+    }
     onPlay?.(product);
   };
 
   return (
-    <View style={styles.videoRow}>
-      {/* Card media: tap anywhere = inline preview */}
+    <View style={styles.videoRow} ref={cardRef}>
+      {/* Tap card → full Watch page */}
       <TouchableOpacity
         activeOpacity={0.95}
-        onPress={playPreviewInCard}
+        onPress={openWatchPage}
         style={styles.videoRowThumb}
       >
-        {loading ? <View style={styles.videoProgressTrack}><View style={[styles.videoProgressFill, { width: '40%' }]} /></View> : null}
-
-        {/* Prefer captured JPEG frame so Home is never pure black */}
-        {thumb && !playing ? (
-          <Image source={{ uri: thumb }} style={styles.videoRowImage} resizeMode="cover" />
+        {/* Still frame until/while not previewing */}
+        {thumb && !previewing ? (
+          <Image
+            source={{ uri: thumb }}
+            style={styles.videoRowImage}
+            resizeMode="cover"
+          />
         ) : null}
 
         {media && Platform.OS === 'web' ? (
@@ -466,6 +496,7 @@ function VideoRow({ product, onPlay, onCreator }) {
             }}
             src={media}
             muted
+            loop
             playsInline
             preload="metadata"
             crossOrigin="anonymous"
@@ -474,8 +505,8 @@ function VideoRow({ product, onPlay, onCreator }) {
               height: '100%',
               objectFit: 'cover',
               backgroundColor: '#1a1a1a',
-              position: thumb && !playing ? 'absolute' : 'relative',
-              opacity: playing || !thumb ? 1 : 0,
+              position: thumb && !previewing ? 'absolute' : 'relative',
+              opacity: previewing || !thumb ? 1 : 0,
               borderRadius: 10,
             }}
           />
@@ -486,35 +517,27 @@ function VideoRow({ product, onPlay, onCreator }) {
             <Icon name="videocam" size={40} color={MUTED} />
           </View>
         ) : null}
-
-        {/* Play button ONLY opens full watch page */}
-        <TouchableOpacity
-          style={styles.videoRowPlayFab}
-          onPress={openWatchPage}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Icon name="play" size={18} color="#fff" />
-        </TouchableOpacity>
       </TouchableOpacity>
 
-      {/* Creator · views (no circle avatar) */}
+      {/* Creator · views */}
       <TouchableOpacity
         onPress={() =>
           onCreator?.({
             id: product.creator_id,
-            username: product.creator_username,
-            display_name: product.creator_name,
+            username: product.creator_username || product.username,
+            display_name: product.creator_name || product.display_name,
           })
         }
+        style={styles.videoMetaBlock}
       >
         <Text numberOfLines={1} style={styles.videoCreatorLine}>
-          {creatorHandle}
+          {creatorLabel}
           <Text style={styles.videoDotMeta}>{`  ·  ${views} views`}</Text>
         </Text>
       </TouchableOpacity>
 
       {/* Title */}
-      <TouchableOpacity onPress={openWatchPage}>
+      <TouchableOpacity onPress={openWatchPage} style={styles.videoMetaBlock}>
         <Text numberOfLines={2} style={styles.videoRowTitle}>
           {product.title || 'Untitled'}
         </Text>
