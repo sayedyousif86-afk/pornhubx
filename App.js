@@ -994,17 +994,26 @@ export default function App() {
 
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Creators</Text>
+          <Text style={styles.sectionTitle}>Top creators</Text>
           <TouchableOpacity onPress={() => go('Creators', '/creators')}>
             <Text style={styles.sectionLink}>See all</Text>
           </TouchableOpacity>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          {creators.map((c) => (
-            <View key={c.id} style={{ marginRight: 10 }}>
-              <CreatorCard creator={c} onPress={openCreator} />
-            </View>
-          ))}
+          {[...creators]
+            .sort((a, b) => {
+              const sa = Number(a.subscriber_count || a.followers_count || 0);
+              const sb = Number(b.subscriber_count || b.followers_count || 0);
+              if (sb !== sa) return sb - sa;
+              const pa = hasPro(a) ? 2 : hasPlus(a) ? 1 : 0;
+              const pb = hasPro(b) ? 2 : hasPlus(b) ? 1 : 0;
+              return pb - pa;
+            })
+            .map((c) => (
+              <View key={c.id} style={{ marginRight: 10 }}>
+                <CreatorCard creator={c} onPress={openCreator} />
+              </View>
+            ))}
         </ScrollView>
       </View>
     </View>
@@ -1239,7 +1248,7 @@ export default function App() {
     );
   };
 
-  /** Logged-in creator's own profile (not customer account) */
+  /** Own creator profile — same layout as other profiles */
   const renderMyProfile = () => {
     if (!user || !isCreator(user)) {
       return (
@@ -1251,61 +1260,92 @@ export default function App() {
       );
     }
     const mineVideos = myProducts.filter((p) => p.product_type === 'video');
-    const mineShop = myProducts.filter((p) => p.product_type !== 'video');
+    const mineShop = myProducts.filter(
+      (p) => p.product_type === 'photo' || p.product_type === 'bundle'
+    );
+    const mineCollections = myProducts.filter((p) => p.product_type === 'collection');
+    const plan = membershipPlan(user);
+
     return (
       <View style={styles.page}>
-        <Text style={styles.pageTitle}>Creator profile</Text>
-        <View style={styles.accountCard}>
+        <View style={styles.creatorProfileHeader}>
           <Avatar
             name={user.display_name || user.username}
             uri={user.avatar_url}
-            size={72}
+            size={88}
           />
-          <Text style={styles.accountName}>
-            {user.display_name || user.username}
-          </Text>
-          <Text style={styles.accountHandle}>@{user.username}</Text>
-          {/* No email on profile */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
-            <VerifiedBadge plan={membershipPlan(user)} size={20} />
-            {hasPlus(user) && !hasPro(user) ? <Badge label="PLUS" /> : null}
-            {hasPro(user) ? <Badge label="PRO" color={BLUE} /> : null}
-            <Badge label="CREATOR" color={ORANGE} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 }}>
+            <Text style={styles.creatorProfileName}>
+              {user.display_name || user.username}
+            </Text>
+            <VerifiedBadge plan={plan} size={20} />
           </View>
+          <Text style={styles.creatorProfileHandle}>@{user.username}</Text>
+          <View style={styles.statsRow}>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{mineVideos.length}</Text>
+              <Text style={styles.statLabel}>Videos</Text>
+            </View>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{Number(user.subscriber_count || 0)}</Text>
+              <Text style={styles.statLabel}>Subscribers</Text>
+            </View>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{Number(user.views_count || 0)}</Text>
+              <Text style={styles.statLabel}>Views</Text>
+            </View>
+          </View>
+          <PrimaryButton
+            title="Publish / upload"
+            onPress={() => go('Dashboard', '/dashboard')}
+            style={{ marginTop: 14, width: '100%' }}
+          />
         </View>
 
-        <PrimaryButton
-          title="Open dashboard / upload"
-          onPress={() => go('Dashboard', '/dashboard')}
-          style={{ marginTop: 16 }}
-        />
-        {!hasPro(user) && (
-          <OutlineButton
-            title="Get PRO to publish videos"
-            onPress={() => go('Membership', '/membership')}
-            style={{ marginTop: 10 }}
-          />
-        )}
-        {!hasPlus(user) && (
-          <OutlineButton
-            title="Get PLUS to list products"
-            onPress={() => go('Membership', '/membership')}
-            style={{ marginTop: 10 }}
-          />
-        )}
+        <View style={styles.profileTabs}>
+          {[
+            { key: 'videos', label: 'Videos' },
+            { key: 'products', label: 'Products' },
+            { key: 'collections', label: 'Collections' },
+          ].map((tab) => (
+            <TouchableOpacity
+              key={tab.key}
+              style={styles.profileTabButton}
+              onPress={() => setProfileTab(tab.key)}
+            >
+              <Text
+                style={[
+                  styles.profileTabText,
+                  profileTab === tab.key && { color: ORANGE },
+                ]}
+              >
+                {tab.label}
+              </Text>
+              {profileTab === tab.key ? (
+                <View style={styles.profileActiveLine} />
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </View>
 
-        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>My videos</Text>
-        {mineVideos.length === 0 ? (
-          <Text style={styles.emptyText}>No videos yet.</Text>
-        ) : (
-          renderProductGrid(mineVideos)
-        )}
-        <Text style={[styles.sectionTitle, { marginTop: 20 }]}>My products</Text>
-        {mineShop.length === 0 ? (
-          <Text style={styles.emptyText}>No products yet.</Text>
-        ) : (
-          renderProductGrid(mineShop)
-        )}
+        {profileTab === 'videos' &&
+          (mineVideos.length === 0 ? (
+            <Text style={styles.emptyText}>No videos yet. Publish from dashboard.</Text>
+          ) : (
+            renderProductGrid(mineVideos)
+          ))}
+        {profileTab === 'products' &&
+          (mineShop.length === 0 ? (
+            <Text style={styles.emptyText}>No products yet.</Text>
+          ) : (
+            renderProductGrid(mineShop)
+          ))}
+        {profileTab === 'collections' &&
+          (mineCollections.length === 0 ? (
+            <Text style={styles.emptyText}>No collections yet.</Text>
+          ) : (
+            renderProductGrid(mineCollections)
+          ))}
       </View>
     );
   };
@@ -1487,8 +1527,8 @@ export default function App() {
     <View style={styles.page}>
       <Text style={styles.pageTitle}>Membership</Text>
       <Text style={styles.pageSubtitle}>
-        PLUS: list products. PRO: publish videos to Home + profile. Badges are
-        granted after verified payment (not by clicking alone).
+        Both plans are available below. PLUS: list products. PRO: publish videos
+        to Home + profile (includes PLUS). Badges unlock only after verified payment.
       </Text>
       <View style={styles.verifyGrid}>
         <View style={styles.verifyCard}>
@@ -1945,6 +1985,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: BORDER,
     overflow: 'hidden',
+    minHeight: 220,
   },
   productThumbWrap: {
     width: '100%',
