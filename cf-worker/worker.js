@@ -844,6 +844,40 @@ async function handleCreateProduct(request, env) {
   return jsonResponse({ product });
 }
 
+
+async function handleDeleteProduct(request, env, productId) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+  const row = await env.DB.prepare(
+    `SELECT id, creator_id, thumbnail_key, preview_key FROM products WHERE id = ?`
+  )
+    .bind(productId)
+    .first();
+
+  if (!row) return jsonResponse({ error: "Not found" }, 404);
+  if (row.creator_id !== user.id && user.role !== "admin") {
+    return jsonResponse({ error: "Forbidden" }, 403);
+  }
+
+  // Best-effort remove R2 objects
+  try {
+    const bucket = env.MEDIA || env.R2 || env.BUCKET;
+    if (bucket) {
+      for (const k of [row.thumbnail_key, row.preview_key]) {
+        if (k && typeof k === "string" && !k.startsWith("http")) {
+          try {
+            await bucket.delete(k);
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+
+  await env.DB.prepare(`DELETE FROM products WHERE id = ?`).bind(productId).run();
+  return jsonResponse({ ok: true, id: productId });
+}
+
 async function handleMyProducts(request, env) {
   const user = await requireUser(request, env);
   if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -990,6 +1024,10 @@ export default {
       // Create listing (must be before generic /api/ 405)
       if ((url.pathname === "/api/products" || url.pathname === "/api/products/") && method === "POST") {
         return handleCreateProduct(request, env);
+      }
+      if (url.pathname.startsWith("/api/products/") && method === "DELETE") {
+        const productId = decodeURIComponent(url.pathname.replace("/api/products/", "").replace(/\/$/, ""));
+        return handleDeleteProduct(request, env, productId);
       }
       if ((url.pathname === "/api/upload" || url.pathname === "/api/upload/") && method === "POST") {
         return handleMediaUpload(request, env);
