@@ -854,69 +854,109 @@ export default function App() {
     }
   };
 
+  const refreshWallet = async () => {
+    try {
+      if (!api.getMyWallet) return;
+      const d = await api.getMyWallet();
+      setMyWallet(d?.wallet || d);
+    } catch (_) {}
+  };
+
   const startPurchase = async (product) => {
     if (!session || !user) {
       openAuth('login');
       return;
     }
-    setCheckoutProduct(product);
-    setCheckoutStatus('awaiting');
-    setCheckoutOrderId(null);
-    setCheckoutSize(null);
-    setCheckoutTxHash('');
-    setCheckoutSplit(null);
-    setCheckoutOpen(true);
-    // Phase 4: pending purchase + 80/20 split recorded server-side
-    try {
-      if (api.createPurchase) {
-        const data = await api.createPurchase({
-          product_id: product.id,
-          network: checkoutNetwork,
-          size: checkoutSize || undefined,
-        });
-        if (data?.purchase?.id) setCheckoutOrderId(data.purchase.id);
-        if (data?.purchase) {
-          setCheckoutSplit({
-            platform_fee: data.purchase.platform_fee,
-            creator_amount: data.purchase.creator_amount,
-            amount: data.purchase.amount,
-          });
-        }
-      }
-    } catch (e) {
-      setCheckoutStatus('error');
-      Alert.alert(
-        'Checkout',
-        e?.message || 'Could not create order. You can still pay the platform address.'
-      );
+    if (Number(product.price) <= 0) {
+      Alert.alert('Free item', 'No payment required.');
+      return;
     }
+    setCheckoutProduct(product);
+    setCheckoutStatus('ready');
+    setCheckoutOrderId(null);
+    setCheckoutSplit({
+      amount: Number(product.price) || 0,
+      creator_amount: Math.round(Number(product.price) * 0.8 * 100) / 100,
+      platform_fee: Math.round(Number(product.price) * 0.2 * 100) / 100,
+    });
+    setCheckoutOpen(true);
+    await refreshWallet();
   };
 
-  const submitPaymentProof = async () => {
-    if (!checkoutOrderId) {
-      Alert.alert('Order', 'No order id yet. Close and try Buy again.');
-      return;
-    }
-    if (!checkoutTxHash.trim()) {
-      Alert.alert('Tx hash', 'Paste the transaction hash / id from your wallet.');
+  /** Pay with PornhubX wallet balance — 80% seller / 20% platform */
+  const payWithWalletBalance = async () => {
+    if (!checkoutProduct) return;
+    if (
+      Array.isArray(checkoutProduct.sizes) &&
+      checkoutProduct.sizes.length > 0 &&
+      !checkoutSize
+    ) {
+      Alert.alert('Size', 'Select a size first.');
       return;
     }
     try {
-      setCheckoutStatus('verifying');
-      if (api.confirmPurchase) {
-        await api.confirmPurchase({
-          purchase_id: checkoutOrderId,
-          tx_hash: checkoutTxHash.trim(),
+      setCheckoutStatus('paying');
+      const data = await api.createPurchase({
+        product_id: checkoutProduct.id,
+        size: checkoutSize || undefined,
+      });
+      if (data?.purchase?.id) setCheckoutOrderId(data.purchase.id);
+      if (data?.purchase) {
+        setCheckoutSplit({
+          platform_fee: data.purchase.platform_fee,
+          creator_amount: data.purchase.creator_amount,
+          amount: data.purchase.amount,
         });
+      }
+      if (data?.balance_usd != null) {
+        setMyWallet((prev) => ({
+          ...(prev || {}),
+          balance_usd: data.balance_usd,
+        }));
+      } else {
+        await refreshWallet();
       }
       setCheckoutStatus('paid');
       Alert.alert(
-        'Submitted',
-        'Payment marked for review. Automatic chain verify comes next; admin can unlock after confirm.'
+        'Purchase complete',
+        'Paid from your PornhubX wallet. 80% to creator, 20% to platform.'
       );
     } catch (e) {
-      setCheckoutStatus('awaiting');
-      Alert.alert('Submit failed', e?.message || 'Try again');
+      setCheckoutStatus('ready');
+      Alert.alert(
+        'Payment failed',
+        e?.message || 'Deposit to your PornhubX wallet addresses first, then try again.'
+      );
+      await refreshWallet();
+    }
+  };
+
+  const buyMembershipPlan = async (plan) => {
+    if (!user) {
+      openAuth('login');
+      return;
+    }
+    try {
+      const data = await api.buyMembership(plan);
+      if (data?.user) setUser(data.user);
+      if (data?.balance_usd != null) {
+        setMyWallet((prev) => ({
+          ...(prev || {}),
+          balance_usd: data.balance_usd,
+        }));
+      } else {
+        await refreshWallet();
+      }
+      Alert.alert(
+        'Membership active',
+        `${String(plan).toUpperCase()} unlocked using wallet balance.`
+      );
+    } catch (e) {
+      Alert.alert(
+        'Membership',
+        e?.message || 'Not enough balance. Deposit crypto to your PornhubX wallet first.'
+      );
+      await refreshWallet();
     }
   };
 
@@ -2035,8 +2075,8 @@ export default function App() {
     <View style={styles.page}>
       <Text style={styles.pageTitle}>Membership</Text>
       <Text style={styles.pageSubtitle}>
-        Both plans are available below. PLUS: list products. PRO: publish videos
-        to Home + profile (includes PLUS). Badges unlock only after verified payment.
+        Pay with your PornhubX wallet balance (deposit crypto to your addresses first).
+        PLUS: list products. PRO: publish videos to Home + profile (includes PLUS).
       </Text>
       <View style={styles.verifyGrid}>
         <View style={styles.verifyCard}>
@@ -2047,15 +2087,8 @@ export default function App() {
             Products page.
           </Text>
           <PrimaryButton
-            title="Get PLUS"
-            onPress={() => {
-              if (!user) openAuth('login');
-              else
-                Alert.alert(
-                  'Checkout',
-                  'Complete PLUS payment in crypto. Badge unlocks after backend verification.'
-                );
-            }}
+            title="Get PLUS — $15 from wallet"
+            onPress={() => buyMembershipPlan('plus')}
             style={{ marginTop: 14 }}
           />
         </View>
@@ -2067,15 +2100,8 @@ export default function App() {
             feed.
           </Text>
           <PrimaryButton
-            title="Get PRO"
-            onPress={() => {
-              if (!user) openAuth('login');
-              else
-                Alert.alert(
-                  'Checkout',
-                  'Complete PRO payment in crypto. Access unlocks after backend verification.'
-                );
-            }}
+            title="Get PRO — $25 from wallet"
+            onPress={() => buyMembershipPlan('pro')}
             style={{ marginTop: 14, backgroundColor: BLUE }}
           />
         </View>
@@ -2148,13 +2174,15 @@ export default function App() {
 
   const renderCheckout = () => {
     if (!checkoutOpen || !checkoutProduct) return null;
-    const addr = PLATFORM_ADDRESSES[checkoutNetwork] || PLATFORM_ADDRESSES.SOL;
+    const bal = Number(myWallet?.balance_usd ?? myWallet?.balance ?? 0);
+    const deposit = myWallet?.deposit_addresses || myWallet || {};
+    const chains = ['SOL', 'ETH', 'BTC', 'USDC', 'USDT'];
     return (
       <Modal visible animationType="slide" transparent>
         <View style={styles.modalBackdrop}>
           <View style={styles.checkoutSheet}>
             <View style={styles.checkoutHeader}>
-              <Text style={styles.checkoutTitle}>Checkout (Phase 4)</Text>
+              <Text style={styles.checkoutTitle}>Pay with wallet</Text>
               <TouchableOpacity
                 onPress={() => {
                   setCheckoutOpen(false);
@@ -2168,9 +2196,19 @@ export default function App() {
             <Text style={styles.checkoutAmount}>
               {formatPrice(checkoutProduct.price, checkoutProduct.currency)}
             </Text>
+            <Text style={styles.checkoutHint}>
+              Your balance: {formatPrice(bal)}
+            </Text>
+            {checkoutSplit ? (
+              <Text style={styles.checkoutHint}>
+                Split: creator {formatPrice(checkoutSplit.creator_amount)} (80%) ·
+                platform {formatPrice(checkoutSplit.platform_fee)} (20%)
+              </Text>
+            ) : null}
             {checkoutOrderId ? (
               <Text style={styles.checkoutHint}>Order: {checkoutOrderId}</Text>
             ) : null}
+
             {Array.isArray(checkoutProduct.sizes) &&
             checkoutProduct.sizes.length > 0 ? (
               <>
@@ -2201,57 +2239,23 @@ export default function App() {
                 </View>
               </>
             ) : null}
-            <Text style={styles.checkoutLabel}>Network</Text>
-            <View style={styles.networkRow}>
-              {['SOL', 'USDC', 'USDT', 'ETH', 'BTC'].map((n) => (
-                <TouchableOpacity
-                  key={n}
-                  style={[
-                    styles.networkChip,
-                    checkoutNetwork === n && styles.networkChipActive,
-                  ]}
-                  onPress={() => setCheckoutNetwork(n)}
-                >
-                  <Text
-                    style={[
-                      styles.networkChipText,
-                      checkoutNetwork === n && { color: '#000', fontWeight: '800' },
-                    ]}
-                  >
-                    {n}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={styles.checkoutLabel}>Send exact amount to</Text>
-            <View style={styles.addressBox}>
-              <Text selectable style={styles.addressText}>
-                {addr}
-              </Text>
-            </View>
-            {checkoutSplit ? (
-              <Text style={styles.checkoutHint}>
-                Split: creator {formatPrice(checkoutSplit.creator_amount)} (80%) ·
-                platform {formatPrice(checkoutSplit.platform_fee)} (20%)
-              </Text>
-            ) : (
-              <Text style={styles.checkoutHint}>
-                Split: 80% creator / 20% platform after verification.
-              </Text>
+            <Text style={styles.checkoutLabel}>Deposit addresses (fund your wallet)</Text>
+            {chains.map((c) =>
+              deposit[c] ? (
+                <View key={c} style={{ marginBottom: 8 }}>
+                  <Text style={styles.checkoutLabel}>{c}</Text>
+                  <View style={styles.addressBox}>
+                    <Text selectable style={styles.addressText}>
+                      {deposit[c]}
+                    </Text>
+                  </View>
+                </View>
+              ) : null
             )}
             <Text style={styles.checkoutHint}>
-              Pay from any external wallet to the address above (exact amount).
-              No Phantom in-app connect.
+              Send crypto from any exchange/wallet to your addresses above. After
+              balance is credited, pay here. No external checkout per product.
             </Text>
-            <Text style={styles.checkoutLabel}>Transaction hash / id</Text>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Paste tx hash after you send"
-              placeholderTextColor={MUTED}
-              value={checkoutTxHash}
-              onChangeText={setCheckoutTxHash}
-              autoCapitalize="none"
-            />
             <Text style={styles.checkoutStatus}>
               Status:{' '}
               <Text style={{ color: ORANGE, fontWeight: '700' }}>
@@ -2261,13 +2265,13 @@ export default function App() {
             <PrimaryButton
               title={
                 checkoutStatus === 'paid'
-                  ? 'Payment submitted'
-                  : checkoutStatus === 'verifying'
-                  ? 'Submitting…'
-                  : 'I paid — submit tx hash'
+                  ? 'Paid'
+                  : checkoutStatus === 'paying'
+                  ? 'Paying…'
+                  : 'Pay from PornhubX balance'
               }
-              onPress={submitPaymentProof}
-              disabled={checkoutStatus === 'paid' || checkoutStatus === 'verifying'}
+              onPress={payWithWalletBalance}
+              disabled={checkoutStatus === 'paid' || checkoutStatus === 'paying'}
               style={{ marginTop: 16 }}
             />
           </View>
@@ -2275,7 +2279,6 @@ export default function App() {
       </Modal>
     );
   };
-
 
   const renderVideoWatch = () => {
     const p = selectedProduct;
