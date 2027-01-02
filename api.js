@@ -299,6 +299,13 @@ export const api = {
       body: { creator_id: creatorId },
     });
   },
+
+  buyMembership(plan) {
+    return apiRequest('/api/membership/buy', {
+      method: 'POST',
+      body: { plan },
+    });
+  },
 };
 
 export default api;
