@@ -226,6 +226,179 @@ function generateCreatorWalletAddress(userId, blockchain = "SOL") {
   return `${blockchain}_${hex.slice(0, 32)}`;
 }
 
+
+// ─── User wallets + internal USD balance (Phase 4 model) ─────────────────────
+// Users deposit crypto to their deposit addresses → balance credited (monitor later).
+// Purchases/memberships debit balance. Product spend: 80% seller, 20% platform.
+
+const PLATFORM_USER_ID = "platform";
+const MEMBERSHIP_PRICES = { plus: 15, pro: 25 }; // USD
+const PLATFORM_FEE_RATE = 0.2;
+
+const DEPOSIT_CHAINS = ["SOL", "ETH", "BTC", "USDC", "USDT"];
+
+function generateDepositAddress(userId, blockchain) {
+  const raw = `${userId}:${blockchain}:pornhubx-deposit-v1`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const hex = (h >>> 0).toString(16).padStart(8, "0") + userId.replace(/-/g, "");
+  if (blockchain === "ETH" || blockchain === "USDC" || blockchain === "USDT") {
+    return `0x${hex.slice(0, 40)}`;
+  }
+  if (blockchain === "BTC") {
+    return `bc1q${hex.slice(0, 38)}`;
+  }
+  // SOL-style placeholder
+  return `PX${hex.slice(0, 42)}`;
+}
+
+async function ensureUserWallet(env, userId) {
+  const addresses = {};
+  for (const chain of DEPOSIT_CHAINS) {
+    let row = await env.DB.prepare(
+      `SELECT id, user_id, blockchain, wallet_address, status FROM wallets
+       WHERE user_id = ? AND blockchain = ? LIMIT 1`
+    )
+      .bind(userId, chain)
+      .first();
+    if (!row) {
+      const wid = id();
+      const addr = generateDepositAddress(userId, chain);
+      const created = nowIso();
+      try {
+        await env.DB.prepare(
+          `INSERT INTO wallets (id, user_id, wallet_type, blockchain, wallet_address, status, created_at)
+           VALUES (?, ?, 'user', ?, ?, 'active', ?)`
+        )
+          .bind(wid, userId, chain, addr, created)
+          .run();
+      } catch (_) {
+        try {
+          await env.DB.prepare(
+            `INSERT INTO wallets (id, user_id, wallet_type, blockchain, wallet_address, status, created_at)
+             VALUES (?, ?, 'deposit', ?, ?, 'active', ?)`
+          )
+            .bind(wid, userId, chain, addr, created)
+            .run();
+        } catch (e2) {
+          // table may use different columns — skip chain
+          continue;
+        }
+      }
+      row = { id: wid, user_id: userId, blockchain: chain, wallet_address: addr, status: "active" };
+    }
+    addresses[chain] = row.wallet_address;
+  }
+
+  // Ensure USD balance row
+  try {
+    const bal = await env.DB.prepare(
+      `SELECT user_id, balance_usd FROM wallet_balances WHERE user_id = ?`
+    )
+      .bind(userId)
+      .first();
+    if (!bal) {
+      await env.DB.prepare(
+        `INSERT INTO wallet_balances (user_id, balance_usd, updated_at) VALUES (?, 0, ?)`
+      )
+        .bind(userId, nowIso())
+        .run();
+    }
+  } catch (_) {
+    // wallet_balances table may not exist yet
+  }
+
+  return addresses;
+}
+
+async function getBalanceUsd(env, userId) {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT balance_usd FROM wallet_balances WHERE user_id = ?`
+    )
+      .bind(userId)
+      .first();
+    return Number(row?.balance_usd || 0);
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function setBalanceUsd(env, userId, next) {
+  const v = Math.max(0, Math.round(Number(next) * 1e6) / 1e6);
+  const ts = nowIso();
+  const existing = await env.DB.prepare(
+    `SELECT user_id FROM wallet_balances WHERE user_id = ?`
+  )
+    .bind(userId)
+    .first();
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE wallet_balances SET balance_usd = ?, updated_at = ? WHERE user_id = ?`
+    )
+      .bind(v, ts, userId)
+      .run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO wallet_balances (user_id, balance_usd, updated_at) VALUES (?, ?, ?)`
+    )
+      .bind(userId, v, ts)
+      .run();
+  }
+  return v;
+}
+
+async function adjustBalance(env, userId, delta, meta = {}) {
+  const cur = await getBalanceUsd(env, userId);
+  const next = cur + Number(delta);
+  if (next < -1e-9) {
+    const err = new Error("Insufficient wallet balance");
+    err.code = "INSUFFICIENT";
+    err.balance = cur;
+    throw err;
+  }
+  const saved = await setBalanceUsd(env, userId, next);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ledger (id, user_id, type, amount, currency, ref_type, ref_id, note, created_at)
+       VALUES (?, ?, ?, ?, 'USD', ?, ?, ?, ?)`
+    )
+      .bind(
+        id(),
+        userId,
+        meta.type || "adjust",
+        Number(delta),
+        meta.ref_type || null,
+        meta.ref_id || null,
+        meta.note || null,
+        nowIso()
+      )
+      .run();
+  } catch (_) {}
+  return saved;
+}
+
+async function ensurePlatformBalance(env) {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT user_id FROM wallet_balances WHERE user_id = ?`
+    )
+      .bind(PLATFORM_USER_ID)
+      .first();
+    if (!row) {
+      await env.DB.prepare(
+        `INSERT INTO wallet_balances (user_id, balance_usd, updated_at) VALUES (?, 0, ?)`
+      )
+        .bind(PLATFORM_USER_ID, nowIso())
+        .run();
+    }
+  } catch (_) {}
+}
+
+
 async function ensureCreatorWallet(env, userId) {
   const existing = await env.DB.prepare(
     `SELECT id, user_id, wallet_type, blockchain, wallet_address, status, created_at
@@ -567,6 +740,10 @@ async function handleRegister(request, env) {
     .run();
 
   let wallet = null;
+  let deposit_addresses = {};
+  try {
+    deposit_addresses = await ensureUserWallet(env, userId);
+  } catch (_) {}
   if (role === "creator") {
     wallet = await ensureCreatorWallet(env, userId);
   }
@@ -600,6 +777,8 @@ async function handleRegister(request, env) {
           status: wallet.status,
         }
       : null,
+    deposit_addresses,
+    balance_usd: 0,
   });
 }
 
@@ -682,18 +861,32 @@ async function handleMyWallet(request, env) {
   const user = await requireUser(request, env);
   if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
 
-  if (user.role !== "creator" && user.role !== "admin") {
-    return jsonResponse({ error: "Creator account required" }, 403);
+  const deposit_addresses = await ensureUserWallet(env, user.id);
+  const balance_usd = await getBalanceUsd(env, user.id);
+
+  let creator_wallet = null;
+  if (user.role === "creator" || user.role === "admin") {
+    try {
+      const wrow = await ensureCreatorWallet(env, user.id);
+      creator_wallet = {
+        blockchain: wrow.blockchain,
+        wallet_address: wrow.wallet_address,
+        status: wrow.status,
+      };
+    } catch (_) {}
   }
 
-  const wallet = await ensureCreatorWallet(env, user.id);
   return jsonResponse({
+    balance_usd,
+    deposit_addresses,
     wallet: {
-      blockchain: wallet.blockchain,
-      wallet_address: wallet.wallet_address,
-      status: wallet.status,
-      created_at: wallet.created_at,
+      balance_usd,
+      deposit_addresses,
+      address: deposit_addresses.SOL || Object.values(deposit_addresses)[0] || null,
+      sol_address: deposit_addresses.SOL || null,
+      ...deposit_addresses,
     },
+    creator_wallet,
   });
 }
 
@@ -1200,8 +1393,6 @@ async function handleMediaGet(request, env, key) {
 
 
 // ─── Phase 4: Purchases (crypto checkout, 80/20) ─────────────────────────────
-const PLATFORM_FEE_RATE = 0.20; // 20% platform, 80% creator
-
 async function handleCreatePurchase(request, env) {
   const user = await requireUser(request, env);
   if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
@@ -1214,12 +1405,14 @@ async function handleCreatePurchase(request, env) {
   }
 
   const productId = String(body.product_id || "").trim();
-  const network = String(body.network || "SOL").toUpperCase().slice(0, 12);
   const size = body.size ? String(body.size).slice(0, 20) : null;
   if (!productId) return jsonResponse({ error: "product_id required" }, 400);
 
+  await ensureUserWallet(env, user.id);
+  await ensurePlatformBalance(env);
+
   const product = await env.DB.prepare(
-    `SELECT id, creator_id, title, price, currency, product_type, status, visibility
+    `SELECT id, creator_id, title, price, currency, product_type, status
      FROM products WHERE id = ?`
   )
     .bind(productId)
@@ -1234,19 +1427,62 @@ async function handleCreatePurchase(request, env) {
     return jsonResponse({ error: "This item is free — no purchase needed" }, 400);
   }
 
+  const balance = await getBalanceUsd(env, user.id);
+  if (balance < amount) {
+    return jsonResponse({
+      error: "Insufficient wallet balance. Deposit crypto to your PornhubX addresses first.",
+      balance_usd: balance,
+      required: amount,
+    }, 402);
+  }
+
   const platformFee = Math.round(amount * PLATFORM_FEE_RATE * 1e6) / 1e6;
   const creatorAmount = Math.round((amount - platformFee) * 1e6) / 1e6;
   const purchaseId = id();
   const created = nowIso();
 
+  // Debit buyer
+  try {
+    await adjustBalance(env, user.id, -amount, {
+      type: "purchase",
+      ref_type: "product",
+      ref_id: productId,
+      note: `Buy ${product.title || productId}`,
+    });
+  } catch (e) {
+    return jsonResponse({
+      error: e.message || "Insufficient wallet balance",
+      balance_usd: await getBalanceUsd(env, user.id),
+    }, 402);
+  }
+
+  // Credit creator 80%
+  try {
+    await ensureUserWallet(env, product.creator_id);
+    await adjustBalance(env, product.creator_id, creatorAmount, {
+      type: "sale",
+      ref_type: "product",
+      ref_id: productId,
+      note: "Creator 80% sale",
+    });
+  } catch (_) {}
+
+  // Credit platform 20%
+  try {
+    await adjustBalance(env, PLATFORM_USER_ID, platformFee, {
+      type: "fee",
+      ref_type: "product",
+      ref_id: productId,
+      note: "Platform 20% fee",
+    });
+  } catch (_) {}
+
   try {
     await env.DB.prepare(
-      `
-      INSERT INTO purchases (
+      `INSERT INTO purchases (
         id, buyer_id, product_id, creator_id, amount, currency, network,
         size, platform_fee, creator_amount, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-    `
+      ) VALUES (?, ?, ?, ?, ?, ?, 'INTERNAL', ?, ?, ?, 'paid', ?, ?)`
     )
       .bind(
         purchaseId,
@@ -1255,7 +1491,6 @@ async function handleCreatePurchase(request, env) {
         product.creator_id,
         amount,
         product.currency || "USD",
-        network,
         size,
         platformFee,
         creatorAmount,
@@ -1264,31 +1499,19 @@ async function handleCreatePurchase(request, env) {
       )
       .run();
   } catch (e) {
-    // Fallback schema without fee columns
     try {
       await env.DB.prepare(
-        `
-        INSERT INTO purchases (
-          id, buyer_id, product_id, creator_id, amount, currency, network,
-          status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-      `
+        `INSERT INTO purchases (
+          id, buyer_id, product_id, creator_id, amount, currency, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'paid', ?)`
       )
-        .bind(
-          purchaseId,
-          user.id,
-          product.id,
-          product.creator_id,
-          amount,
-          product.currency || "USD",
-          network,
-          created
-        )
+        .bind(purchaseId, user.id, product.id, product.creator_id, amount, product.currency || "USD", created)
         .run();
     } catch (e2) {
       return jsonResponse({
-        error: "purchases table missing or invalid. Run Phase 4 SQL in D1.",
+        error: "Purchase ledger failed",
         detail: String(e2.message || e2),
+        balance_usd: await getBalanceUsd(env, user.id),
       }, 500);
     }
   }
@@ -1299,13 +1522,14 @@ async function handleCreatePurchase(request, env) {
       product_id: product.id,
       amount,
       currency: product.currency || "USD",
-      network,
       size,
       platform_fee: platformFee,
       creator_amount: creatorAmount,
-      status: "pending",
+      status: "paid",
+      payment_method: "wallet_balance",
       created_at: created,
     },
+    balance_usd: await getBalanceUsd(env, user.id),
   });
 }
 
@@ -1375,6 +1599,89 @@ async function handleConfirmPurchase(request, env) {
 }
 
 
+
+async function handleBuyMembership(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON" }, 400);
+  }
+  const plan = String(body.plan || "").toLowerCase();
+  if (plan !== "plus" && plan !== "pro") {
+    return jsonResponse({ error: "plan must be plus or pro" }, 400);
+  }
+
+  await ensureUserWallet(env, user.id);
+  await ensurePlatformBalance(env);
+
+  const price = MEMBERSHIP_PRICES[plan];
+  const balance = await getBalanceUsd(env, user.id);
+  if (balance < price) {
+    return jsonResponse({
+      error: "Insufficient wallet balance. Deposit to your PornhubX wallet first.",
+      balance_usd: balance,
+      required: price,
+    }, 402);
+  }
+
+  try {
+    await adjustBalance(env, user.id, -price, {
+      type: "membership",
+      ref_type: "plan",
+      ref_id: plan,
+      note: `Buy ${plan.toUpperCase()} membership`,
+    });
+    await adjustBalance(env, PLATFORM_USER_ID, price, {
+      type: "membership_fee",
+      ref_type: "plan",
+      ref_id: plan,
+      note: plan + ' membership',
+    });
+  } catch (e) {
+    return jsonResponse({ error: e.message || "Payment failed" }, 402);
+  }
+
+  // Activate flags
+  if (plan === "pro") {
+    await env.DB.prepare(
+      `UPDATE users SET plus_verified = 1, bro_verified = 1, updated_at = ? WHERE id = ?`
+    )
+      .bind(nowIso(), user.id)
+      .run();
+  } else {
+    await env.DB.prepare(
+      `UPDATE users SET plus_verified = 1, updated_at = ? WHERE id = ?`
+    )
+      .bind(nowIso(), user.id)
+      .run();
+  }
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO memberships (id, user_id, plan, created_at) VALUES (?, ?, ?, ?)`
+    )
+      .bind(id(), user.id, plan, nowIso())
+      .run();
+  } catch (_) {}
+
+  const updated = await env.DB.prepare(`SELECT * FROM users WHERE id = ?`)
+    .bind(user.id)
+    .first();
+
+  return jsonResponse({
+    ok: true,
+    plan,
+    charged: price,
+    balance_usd: await getBalanceUsd(env, user.id),
+    user: publicUser(updated),
+  });
+}
+
+
 export default {
   async fetch(request, env) {
     try {
@@ -1433,6 +1740,9 @@ export default {
       }
       if ((url.pathname === "/api/purchases" || url.pathname === "/api/purchases/") && method === "POST") {
         return handleCreatePurchase(request, env);
+      }
+      if ((url.pathname === "/api/membership/buy" || url.pathname === "/api/membership/buy/") && method === "POST") {
+        return handleBuyMembership(request, env);
       }
       if ((url.pathname === "/api/purchases" || url.pathname === "/api/purchases/") && method === "GET") {
         return handleMyPurchases(request, env);
