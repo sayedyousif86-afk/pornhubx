@@ -165,24 +165,104 @@ export const api = {
     });
   },
 
-  /** Multipart upload to Worker → R2. Returns { key, url }. */
-  async uploadMedia(uri, fileName = 'upload.bin', mimeType = 'application/octet-stream') {
+  /**
+   * Upload to R2 via Worker.
+   * - Small files: single POST /api/upload
+   * - Large files: chunked multipart (avoids 413)
+   * onProgress(0–100) optional
+   */
+  async uploadMedia(
+    uri,
+    fileName = 'upload.bin',
+    mimeType = 'application/octet-stream',
+    onProgress
+  ) {
     const token = getAuthToken();
-    const form = new FormData();
-    // Web: fetch blob from object URL / blob URL
     const res = await fetch(uri);
     const blob = await res.blob();
-    form.append('file', blob, fileName);
-    const response = await fetch(`${API_BASE_URL}/api/upload`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: form,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.error || data.message || `Upload failed: ${response.status}`);
+    const type = blob.type || mimeType || 'application/octet-stream';
+    const size = blob.size || 0;
+    const CHUNK = 5 * 1024 * 1024; // 5MB parts — under CF limits
+    const report = (n) => {
+      try {
+        if (typeof onProgress === 'function') onProgress(Math.max(0, Math.min(100, Math.round(n))));
+      } catch (_) {}
+    };
+
+    // Small file path
+    if (size > 0 && size <= 8 * 1024 * 1024) {
+      report(5);
+      const form = new FormData();
+      form.append('file', blob, fileName);
+      const response = await fetch(`${API_BASE_URL}/api/upload`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || data.message || `Upload failed: ${response.status}`);
+      }
+      report(100);
+      return data;
     }
-    return data;
+
+    // Chunked multipart for large videos (fixes 413)
+    report(1);
+    const initRes = await fetch(`${API_BASE_URL}/api/upload/init`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ fileName, contentType: type }),
+    });
+    const initData = await initRes.json().catch(() => ({}));
+    if (!initRes.ok) {
+      throw new Error(initData.error || initData.message || `Upload init failed: ${initRes.status}`);
+    }
+    const { key, uploadId } = initData;
+    if (!key || !uploadId) throw new Error('Upload init missing key/uploadId');
+
+    const totalParts = Math.max(1, Math.ceil(size / CHUNK));
+    const parts = [];
+    for (let i = 0; i < totalParts; i += 1) {
+      const start = i * CHUNK;
+      const end = Math.min(size, start + CHUNK);
+      const chunk = blob.slice(start, end);
+      const partNumber = i + 1;
+      const partRes = await fetch(
+        `${API_BASE_URL}/api/upload/part?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}`,
+        {
+          method: 'PUT',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: chunk,
+        }
+      );
+      const partData = await partRes.json().catch(() => ({}));
+      if (!partRes.ok) {
+        throw new Error(
+          partData.error || partData.message || `Upload part ${partNumber} failed: ${partRes.status}`
+        );
+      }
+      parts.push({ partNumber, etag: partData.etag });
+      report(((i + 1) / totalParts) * 95);
+    }
+
+    const doneRes = await fetch(`${API_BASE_URL}/api/upload/complete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ key, uploadId, parts, contentType: type }),
+    });
+    const doneData = await doneRes.json().catch(() => ({}));
+    if (!doneRes.ok) {
+      throw new Error(doneData.error || doneData.message || `Upload complete failed: ${doneRes.status}`);
+    }
+    report(100);
+    return doneData;
   },
 
   createPurchase(payload) {
