@@ -612,7 +612,8 @@ export default function App() {
   const [myProducts, setMyProducts] = useState([]);
   const [dashMsg, setDashMsg] = useState('');
   const [dashMediaUri, setDashMediaUri] = useState(null);
-  const [dashMediaKind, setDashMediaKind] = useState(null); // video | image
+  const [dashMediaKind, setDashMediaKind] = useState(null);
+  const [dashMediaMime, setDashMediaMime] = useState(null); // video | image
   const [dashSizes, setDashSizes] = useState([]); // for bundle/product apparel
   const [profileTab, setProfileTab] = useState('videos'); // videos | products | collections
   const [subscribedIds, setSubscribedIds] = useState({});
@@ -872,6 +873,10 @@ export default function App() {
       const asset = result.assets[0];
       setDashMediaUri(asset.uri);
       setDashMediaKind(needVideo ? 'video' : 'image');
+      setDashMediaMime(
+        asset.mimeType ||
+          (needVideo ? 'video/mp4' : 'image/jpeg')
+      );
       setDashMsg(needVideo ? 'Video selected.' : 'Photo selected.');
     } catch (e) {
       setDashMsg(e?.message || 'Could not open media picker.');
@@ -936,8 +941,15 @@ export default function App() {
       if (!api.uploadMedia) {
         throw new Error('Upload API missing. Deploy latest api.js.');
       }
-      const name = dashMediaKind === 'video' ? 'video.mp4' : 'photo.jpg';
-      const mime = dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg';
+      const mime =
+        dashMediaMime ||
+        (dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg');
+      const name =
+        dashMediaKind === 'video'
+          ? mime.includes('quicktime') || mime.includes('mov')
+            ? 'video.mov'
+            : 'video.mp4'
+          : 'photo.jpg';
       setUploadPct(0);
       const up = await api.uploadMedia(dashMediaUri, name, mime, (pct) =>
         setUploadPct(pct)
@@ -971,6 +983,7 @@ export default function App() {
       setDashDesc('');
       setDashMediaUri(null);
       setDashMediaKind(null);
+      setDashMediaMime(null);
       setDashSizes([]);
       await loadMyProducts();
       await loadPublicData();
