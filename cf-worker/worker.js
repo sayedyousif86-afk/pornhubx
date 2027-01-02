@@ -424,9 +424,7 @@ async function getPublicProducts(env, url) {
       p.price, p.currency, p.thumbnail_key, p.preview_key, p.visibility,
       p.status, p.created_at,
       u.username AS creator_username,
-      u.display_name AS creator_name,
-      u.plus_verified AS creator_plus_verified,
-      u.bro_verified AS creator_bro_verified
+      u.display_name AS creator_name
     FROM products p
     LEFT JOIN users u ON u.id = p.creator_id
     WHERE p.status = 'active' AND p.visibility = 'public'
