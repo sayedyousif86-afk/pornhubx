@@ -159,6 +159,12 @@ export const api = {
     });
   },
 
+  deleteProduct(productId) {
+    return apiRequest(`/api/products/${encodeURIComponent(productId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   /** Multipart upload to Worker → R2. Returns { key, url }. */
   async uploadMedia(uri, fileName = 'upload.bin', mimeType = 'application/octet-stream') {
     const token = getAuthToken();
