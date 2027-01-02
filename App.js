@@ -608,6 +608,7 @@ export default function App() {
   const [dashType, setDashType] = useState('video');
   const [dashDesc, setDashDesc] = useState('');
   const [dashSaving, setDashSaving] = useState(false);
+  const [uploadPct, setUploadPct] = useState(null);
   const [myProducts, setMyProducts] = useState([]);
   const [dashMsg, setDashMsg] = useState('');
   const [dashMediaUri, setDashMediaUri] = useState(null);
@@ -918,6 +919,7 @@ export default function App() {
     }
 
     setDashSaving(true);
+    setUploadPct(null);
     try {
       const createFn =
         (api && typeof api.createProduct === 'function' && api.createProduct) ||
@@ -936,7 +938,10 @@ export default function App() {
       }
       const name = dashMediaKind === 'video' ? 'video.mp4' : 'photo.jpg';
       const mime = dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg';
-      const up = await api.uploadMedia(dashMediaUri, name, mime);
+      setUploadPct(0);
+      const up = await api.uploadMedia(dashMediaUri, name, mime, (pct) =>
+        setUploadPct(pct)
+      );
       thumbnail_key = up.key || null;
       preview_key = up.key || null;
       if (!thumbnail_key && !preview_key) {
@@ -973,6 +978,7 @@ export default function App() {
       setDashMsg(e?.message || 'Could not create listing.');
     } finally {
       setDashSaving(false);
+      setUploadPct(null);
     }
   };
 
@@ -1915,10 +1921,23 @@ export default function App() {
               {dashMsg}
             </Text>
           ) : null}
+          {uploadPct != null ? (
+            <View style={styles.uploadBarWrap}>
+              <View style={[styles.uploadBarFill, { width: `${uploadPct}%` }]} />
+              <Text style={styles.uploadBarText}>Uploading {uploadPct}%</Text>
+            </View>
+          ) : null}
           <PrimaryButton
-            title="Publish listing"
+            title={
+              dashSaving
+                ? uploadPct != null
+                  ? `Uploading ${uploadPct}%…`
+                  : 'Publishing…'
+                : 'Publish listing'
+            }
             onPress={handleCreateListing}
             loading={dashSaving}
+            disabled={dashSaving}
           />
         </View>
 
@@ -2511,6 +2530,30 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: BLACK },
   scroll: { flex: 1 },
+  uploadBarWrap: {
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#1a1a1a',
+    borderWidth: 1,
+    borderColor: BORDER,
+    overflow: 'hidden',
+    marginBottom: 12,
+    justifyContent: 'center',
+  },
+  uploadBarFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: ORANGE,
+    opacity: 0.35,
+  },
+  uploadBarText: {
+    color: TEXT,
+    fontSize: 13,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
   watchPage: { flex: 1, backgroundColor: BLACK },
   watchTopBar: {
     height: 48,
