@@ -684,6 +684,26 @@ export default function App() {
     if (ageConfirmed) loadPublicData();
   }, [ageConfirmed, loadPublicData]);
 
+  const handleDeleteMyProduct = async (product) => {
+    if (!product?.id) return;
+    const ok =
+      typeof window !== 'undefined' && window.confirm
+        ? window.confirm(`Delete "${product.title || 'this video'}"? This cannot be undone.`)
+        : true;
+    if (!ok) return;
+    try {
+      if (!api.deleteProduct) {
+        throw new Error('Delete API missing. Deploy latest api.js + worker.');
+      }
+      await api.deleteProduct(product.id);
+      setMyProducts((prev) => prev.filter((x) => x.id !== product.id));
+      setProducts((prev) => prev.filter((x) => x.id !== product.id));
+      Alert.alert('Deleted', 'Removed from your profile and catalog.');
+    } catch (e) {
+      Alert.alert('Delete failed', e?.message || 'Could not delete');
+    }
+  };
+
   const loadMyProducts = useCallback(async () => {
     try {
       if (!api.getMyProducts) return;
@@ -910,23 +930,19 @@ export default function App() {
 
       let thumbnail_key = null;
       let preview_key = null;
-      // Upload media to R2 via Worker (shows on Home / profile)
-      if (api.uploadMedia) {
-        try {
-          const name =
-            dashMediaKind === 'video' ? 'video.mp4' : 'photo.jpg';
-          const mime =
-            dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg';
-          const up = await api.uploadMedia(dashMediaUri, name, mime);
-          thumbnail_key = up.key || null;
-          preview_key = up.key || null;
-        } catch (upErr) {
-          // Still create listing metadata; media may be missing until R2 is bound
-          setDashMsg(
-            (upErr?.message || 'Upload failed') +
-              ' — listing will save without playable media until R2 is configured.'
-          );
-        }
+      // Upload media to R2 — required (no black cards without file)
+      if (!api.uploadMedia) {
+        throw new Error('Upload API missing. Deploy latest api.js.');
+      }
+      const name = dashMediaKind === 'video' ? 'video.mp4' : 'photo.jpg';
+      const mime = dashMediaKind === 'video' ? 'video/mp4' : 'image/jpeg';
+      const up = await api.uploadMedia(dashMediaUri, name, mime);
+      thumbnail_key = up.key || null;
+      preview_key = up.key || null;
+      if (!thumbnail_key && !preview_key) {
+        throw new Error(
+          'Upload returned no file key. Check R2 bucket binding (MEDIA) and redeploy worker.'
+        );
       }
 
       await createFn({
@@ -960,7 +976,11 @@ export default function App() {
     }
   };
 
-  const videos = products.filter((p) => p.product_type === 'video');
+  const videos = products.filter(
+    (p) =>
+      p.product_type === 'video' &&
+      !!(p.thumbnail_key || p.preview_key || p.thumbnail_url || p.media_url)
+  );
   const shopProducts = products.filter((p) => p.product_type === 'bundle' || p.product_type === 'photo');
   const collectionProducts = products.filter((p) => p.product_type === 'collection');
 
@@ -1644,7 +1664,24 @@ export default function App() {
           ) : (
             <View>
               {mineVideos.map((p) => (
-                <VideoRow key={p.id} product={p} onPlay={playVideoFull} onCreator={openCreator} />
+                <View key={p.id} style={styles.myVideoBlock}>
+                  <VideoRow
+                    product={{
+                      ...p,
+                      creator_username: p.creator_username || user?.username,
+                      creator_name: p.creator_name || user?.display_name,
+                    }}
+                    onPlay={playVideoFull}
+                    onCreator={openCreator}
+                  />
+                  <TouchableOpacity
+                    style={styles.deleteVideoBtn}
+                    onPress={() => handleDeleteMyProduct(p)}
+                  >
+                    <Icon name="trash-outline" size={18} color="#ff6b6b" />
+                    <Text style={styles.deleteVideoText}>Delete video</Text>
+                  </TouchableOpacity>
+                </View>
               ))}
             </View>
           ))}
