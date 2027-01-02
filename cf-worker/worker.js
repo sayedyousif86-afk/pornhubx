@@ -424,7 +424,9 @@ async function getPublicProducts(env, url) {
       p.price, p.currency, p.thumbnail_key, p.preview_key, p.visibility,
       p.status, p.created_at,
       u.username AS creator_username,
-      u.display_name AS creator_name
+      u.display_name AS creator_name,
+      u.plus_verified AS creator_plus_verified,
+      u.bro_verified AS creator_bro_verified
     FROM products p
     LEFT JOIN users u ON u.id = p.creator_id
     WHERE p.status = 'active' AND p.visibility = 'public'
@@ -1196,6 +1198,183 @@ async function handleMediaGet(request, env, key) {
   return new Response(obj.body, { status: 200, headers });
 }
 
+
+// ─── Phase 4: Purchases (crypto checkout, 80/20) ─────────────────────────────
+const PLATFORM_FEE_RATE = 0.20; // 20% platform, 80% creator
+
+async function handleCreatePurchase(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+
+  const productId = String(body.product_id || "").trim();
+  const network = String(body.network || "SOL").toUpperCase().slice(0, 12);
+  const size = body.size ? String(body.size).slice(0, 20) : null;
+  if (!productId) return jsonResponse({ error: "product_id required" }, 400);
+
+  const product = await env.DB.prepare(
+    `SELECT id, creator_id, title, price, currency, product_type, status, visibility
+     FROM products WHERE id = ?`
+  )
+    .bind(productId)
+    .first();
+
+  if (!product || product.status !== "active") {
+    return jsonResponse({ error: "Product not found" }, 404);
+  }
+
+  const amount = Number(product.price) || 0;
+  if (amount <= 0) {
+    return jsonResponse({ error: "This item is free — no purchase needed" }, 400);
+  }
+
+  const platformFee = Math.round(amount * PLATFORM_FEE_RATE * 1e6) / 1e6;
+  const creatorAmount = Math.round((amount - platformFee) * 1e6) / 1e6;
+  const purchaseId = id();
+  const created = nowIso();
+
+  try {
+    await env.DB.prepare(
+      `
+      INSERT INTO purchases (
+        id, buyer_id, product_id, creator_id, amount, currency, network,
+        size, platform_fee, creator_amount, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `
+    )
+      .bind(
+        purchaseId,
+        user.id,
+        product.id,
+        product.creator_id,
+        amount,
+        product.currency || "USD",
+        network,
+        size,
+        platformFee,
+        creatorAmount,
+        created,
+        created
+      )
+      .run();
+  } catch (e) {
+    // Fallback schema without fee columns
+    try {
+      await env.DB.prepare(
+        `
+        INSERT INTO purchases (
+          id, buyer_id, product_id, creator_id, amount, currency, network,
+          status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      `
+      )
+        .bind(
+          purchaseId,
+          user.id,
+          product.id,
+          product.creator_id,
+          amount,
+          product.currency || "USD",
+          network,
+          created
+        )
+        .run();
+    } catch (e2) {
+      return jsonResponse({
+        error: "purchases table missing or invalid. Run Phase 4 SQL in D1.",
+        detail: String(e2.message || e2),
+      }, 500);
+    }
+  }
+
+  return jsonResponse({
+    purchase: {
+      id: purchaseId,
+      product_id: product.id,
+      amount,
+      currency: product.currency || "USD",
+      network,
+      size,
+      platform_fee: platformFee,
+      creator_amount: creatorAmount,
+      status: "pending",
+      created_at: created,
+    },
+  });
+}
+
+async function handleMyPurchases(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+  try {
+    const result = await env.DB.prepare(
+      `
+      SELECT id, product_id, creator_id, amount, currency, network, size,
+             platform_fee, creator_amount, status, tx_hash, created_at
+      FROM purchases
+      WHERE buyer_id = ?
+      ORDER BY created_at DESC
+      LIMIT 50
+    `
+    )
+      .bind(user.id)
+      .all();
+    return jsonResponse({ purchases: result.results || [] });
+  } catch (_) {
+    return jsonResponse({ purchases: [] });
+  }
+}
+
+async function handleConfirmPurchase(request, env) {
+  // Admin/manual: mark paid with optional tx_hash (on-chain monitor later)
+  const user = await requireUser(request, env);
+  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON" }, 400);
+  }
+  const purchaseId = String(body.purchase_id || body.id || "").trim();
+  const txHash = body.tx_hash ? String(body.tx_hash).slice(0, 128) : null;
+  if (!purchaseId) return jsonResponse({ error: "purchase_id required" }, 400);
+
+  const row = await env.DB.prepare(`SELECT * FROM purchases WHERE id = ?`)
+    .bind(purchaseId)
+    .first();
+  if (!row) return jsonResponse({ error: "Purchase not found" }, 404);
+  if (row.buyer_id !== user.id && user.role !== "admin") {
+    return jsonResponse({ error: "Forbidden" }, 403);
+  }
+
+  const updated = nowIso();
+  try {
+    await env.DB.prepare(
+      `UPDATE purchases SET status = 'paid', tx_hash = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(txHash, updated, purchaseId)
+      .run();
+  } catch (_) {
+    await env.DB.prepare(
+      `UPDATE purchases SET status = 'paid' WHERE id = ?`
+    )
+      .bind(purchaseId)
+      .run();
+  }
+
+  return jsonResponse({
+    purchase: { id: purchaseId, status: "paid", tx_hash: txHash },
+  });
+}
+
+
 export default {
   async fetch(request, env) {
     try {
@@ -1251,6 +1430,15 @@ export default {
       if (url.pathname.startsWith("/media/") && (method === "GET" || method === "HEAD")) {
         const key = decodeURIComponent(url.pathname.replace(/^\/media\//, ""));
         return handleMediaGet(request, env, key);
+      }
+      if ((url.pathname === "/api/purchases" || url.pathname === "/api/purchases/") && method === "POST") {
+        return handleCreatePurchase(request, env);
+      }
+      if ((url.pathname === "/api/purchases" || url.pathname === "/api/purchases/") && method === "GET") {
+        return handleMyPurchases(request, env);
+      }
+      if ((url.pathname === "/api/purchases/confirm" || url.pathname === "/api/purchases/confirm/") && method === "POST") {
+        return handleConfirmPurchase(request, env);
       }
       if ((url.pathname === "/api/subscribe" || url.pathname === "/api/subscribe/") && method === "POST") {
         return handleSubscribe(request, env);
