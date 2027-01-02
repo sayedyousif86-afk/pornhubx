@@ -405,26 +405,14 @@ function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
   const thumb = useVideoThumb(media);
   const views = product.views_count ?? product.view_count ?? 0;
-  const creatorUsername =
+  const creatorHandle =
     (product.creator_username && String(product.creator_username).trim()) ||
-    (product.username && String(product.username).trim()) ||
-    '';
-  const creatorDisplay =
     (product.creator_name && String(product.creator_name).trim()) ||
-    (product.display_name && String(product.display_name).trim()) ||
-    creatorUsername ||
+    (product.username && String(product.username).trim()) ||
     'Creator';
-  const creatorHandle = creatorUsername
-    ? creatorUsername.startsWith('@')
-      ? creatorUsername
-      : `@${creatorUsername}`
-    : '';
-  const creatorPlan = membershipPlan({
-    plus_verified:
-      product.creator_plus_verified ?? product.plus_verified ?? 0,
-    bro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
-    pro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
-  });
+  const creatorLabel = creatorHandle.startsWith('@')
+    ? creatorHandle
+    : `@${creatorHandle}`;
 
   const cardRef = React.useRef(null);
   const videoRef = React.useRef(null);
@@ -531,33 +519,21 @@ function VideoRow({ product, onPlay, onCreator }) {
         ) : null}
       </TouchableOpacity>
 
-      {/* Creator name + badge · views */}
+      {/* Creator · views */}
       <TouchableOpacity
         onPress={() =>
           onCreator?.({
             id: product.creator_id,
             username: product.creator_username || product.username,
             display_name: product.creator_name || product.display_name,
-            plus_verified: product.creator_plus_verified,
-            bro_verified: product.creator_bro_verified,
           })
         }
         style={styles.videoMetaBlock}
       >
-        <View style={styles.videoCreatorNameRow}>
-          <Text numberOfLines={1} style={styles.videoCreatorNameText}>
-            {creatorDisplay}
-          </Text>
-          {creatorPlan ? (
-            <VerifiedBadge plan={creatorPlan} size={16} />
-          ) : null}
-          {creatorHandle ? (
-            <Text numberOfLines={1} style={styles.videoDotMeta}>
-              {`  ${creatorHandle}`}
-            </Text>
-          ) : null}
-        </View>
-        <Text style={styles.videoViewsLine}>{`${views} views`}</Text>
+        <Text numberOfLines={1} style={styles.videoCreatorLine}>
+          {creatorLabel}
+          <Text style={styles.videoDotMeta}>{`  ·  ${views} views`}</Text>
+        </Text>
       </TouchableOpacity>
 
       {/* Title */}
