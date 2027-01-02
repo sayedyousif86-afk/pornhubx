@@ -9,7 +9,7 @@
  * - PRO membership: publish videos to profile + Home
  * - PLUS or PRO: list products from profile + Products page
  * - Phase 3: create product/video listings
- * - Phase 4: crypto checkout (platform addresses, backend verify)
+ * - Phase 4: crypto checkout — create purchase, platform pay address, 80/20 split, status pending→paid
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -405,14 +405,27 @@ function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
   const thumb = useVideoThumb(media);
   const views = product.views_count ?? product.view_count ?? 0;
-  const creatorHandle =
-    (product.creator_username && String(product.creator_username).trim()) ||
-    (product.creator_name && String(product.creator_name).trim()) ||
-    (product.username && String(product.username).trim()) ||
-    'Creator';
-  const creatorLabel = creatorHandle.startsWith('@')
-    ? creatorHandle
-    : `@${creatorHandle}`;
+  const creatorUsername = (
+    product.creator_username ||
+    product.username ||
+    ''
+  ).toString().trim();
+  const creatorDisplay = (
+    product.creator_name ||
+    product.display_name ||
+    creatorUsername ||
+    'Creator'
+  ).toString().trim();
+  const creatorHandle = creatorUsername
+    ? creatorUsername.startsWith('@')
+      ? creatorUsername
+      : `@${creatorUsername}`
+    : '';
+  const creatorPlan = membershipPlan({
+    plus_verified: product.creator_plus_verified ?? product.plus_verified ?? 0,
+    bro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
+    pro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
+  });
 
   const cardRef = React.useRef(null);
   const videoRef = React.useRef(null);
@@ -519,24 +532,34 @@ function VideoRow({ product, onPlay, onCreator }) {
         ) : null}
       </TouchableOpacity>
 
-      {/* Creator · views */}
+      {/* Card → creator name + badge → title */}
       <TouchableOpacity
         onPress={() =>
           onCreator?.({
             id: product.creator_id,
             username: product.creator_username || product.username,
             display_name: product.creator_name || product.display_name,
+            plus_verified: product.creator_plus_verified,
+            bro_verified: product.creator_bro_verified,
           })
         }
         style={styles.videoMetaBlock}
+        activeOpacity={0.85}
       >
-        <Text numberOfLines={1} style={styles.videoCreatorLine}>
-          {creatorLabel}
-          <Text style={styles.videoDotMeta}>{`  ·  ${views} views`}</Text>
-        </Text>
+        <View style={styles.videoCreatorNameRow}>
+          <Text numberOfLines={1} style={styles.videoCreatorNameText}>
+            {creatorDisplay}
+          </Text>
+          {creatorPlan ? <VerifiedBadge plan={creatorPlan} size={15} /> : null}
+          {creatorHandle ? (
+            <Text numberOfLines={1} style={styles.videoDotMeta}>
+              {` ${creatorHandle}`}
+            </Text>
+          ) : null}
+          <Text style={styles.videoDotMeta}>{` · ${views} views`}</Text>
+        </View>
       </TouchableOpacity>
 
-      {/* Title */}
       <TouchableOpacity onPress={openWatchPage} style={styles.videoMetaBlock}>
         <Text numberOfLines={2} style={styles.videoRowTitle}>
           {product.title || 'Untitled'}
@@ -600,6 +623,8 @@ export default function App() {
   const [checkoutStatus, setCheckoutStatus] = useState('idle');
   const [checkoutOrderId, setCheckoutOrderId] = useState(null);
   const [checkoutSize, setCheckoutSize] = useState(null);
+  const [checkoutTxHash, setCheckoutTxHash] = useState('');
+  const [checkoutSplit, setCheckoutSplit] = useState(null);
   const [fullscreenVideo, setFullscreenVideo] = useState(null); // url
   const [myWallet, setMyWallet] = useState(null);
 
@@ -838,18 +863,60 @@ export default function App() {
     setCheckoutStatus('awaiting');
     setCheckoutOrderId(null);
     setCheckoutSize(null);
+    setCheckoutTxHash('');
+    setCheckoutSplit(null);
     setCheckoutOpen(true);
-    // Phase 4: create pending purchase on backend when available
+    // Phase 4: pending purchase + 80/20 split recorded server-side
     try {
       if (api.createPurchase) {
         const data = await api.createPurchase({
           product_id: product.id,
           network: checkoutNetwork,
+          size: checkoutSize || undefined,
         });
         if (data?.purchase?.id) setCheckoutOrderId(data.purchase.id);
+        if (data?.purchase) {
+          setCheckoutSplit({
+            platform_fee: data.purchase.platform_fee,
+            creator_amount: data.purchase.creator_amount,
+            amount: data.purchase.amount,
+          });
+        }
       }
-    } catch (_) {
-      // client still shows addresses; verification is server-side
+    } catch (e) {
+      setCheckoutStatus('error');
+      Alert.alert(
+        'Checkout',
+        e?.message || 'Could not create order. You can still pay the platform address.'
+      );
+    }
+  };
+
+  const submitPaymentProof = async () => {
+    if (!checkoutOrderId) {
+      Alert.alert('Order', 'No order id yet. Close and try Buy again.');
+      return;
+    }
+    if (!checkoutTxHash.trim()) {
+      Alert.alert('Tx hash', 'Paste the transaction hash / id from your wallet.');
+      return;
+    }
+    try {
+      setCheckoutStatus('verifying');
+      if (api.confirmPurchase) {
+        await api.confirmPurchase({
+          purchase_id: checkoutOrderId,
+          tx_hash: checkoutTxHash.trim(),
+        });
+      }
+      setCheckoutStatus('paid');
+      Alert.alert(
+        'Submitted',
+        'Payment marked for review. Automatic chain verify comes next; admin can unlock after confirm.'
+      );
+    } catch (e) {
+      setCheckoutStatus('awaiting');
+      Alert.alert('Submit failed', e?.message || 'Try again');
     }
   };
 
@@ -2162,10 +2229,29 @@ export default function App() {
                 {addr}
               </Text>
             </View>
+            {checkoutSplit ? (
+              <Text style={styles.checkoutHint}>
+                Split: creator {formatPrice(checkoutSplit.creator_amount)} (80%) ·
+                platform {formatPrice(checkoutSplit.platform_fee)} (20%)
+              </Text>
+            ) : (
+              <Text style={styles.checkoutHint}>
+                Split: 80% creator / 20% platform after verification.
+              </Text>
+            )}
             <Text style={styles.checkoutHint}>
-              External wallet only. No Phantom connect. Backend verifies amount,
-              address, network, then unlocks content and pays creator 80%.
+              Pay from any external wallet to the address above (exact amount).
+              No Phantom in-app connect.
             </Text>
+            <Text style={styles.checkoutLabel}>Transaction hash / id</Text>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Paste tx hash after you send"
+              placeholderTextColor={MUTED}
+              value={checkoutTxHash}
+              onChangeText={setCheckoutTxHash}
+              autoCapitalize="none"
+            />
             <Text style={styles.checkoutStatus}>
               Status:{' '}
               <Text style={{ color: ORANGE, fontWeight: '700' }}>
@@ -2173,13 +2259,15 @@ export default function App() {
               </Text>
             </Text>
             <PrimaryButton
-              title="I have sent the payment"
-              onPress={() =>
-                Alert.alert(
-                  'Pending verification',
-                  'Do not trust the client. The Worker must confirm the chain payment before unlocking.'
-                )
+              title={
+                checkoutStatus === 'paid'
+                  ? 'Payment submitted'
+                  : checkoutStatus === 'verifying'
+                  ? 'Submitting…'
+                  : 'I paid — submit tx hash'
               }
+              onPress={submitPaymentProof}
+              disabled={checkoutStatus === 'paid' || checkoutStatus === 'verifying'}
               style={{ marginTop: 16 }}
             />
           </View>
