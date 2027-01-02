@@ -35,7 +35,7 @@ function jsonResponse(data, status = 200, method = "GET") {
       "x-content-type-options": "nosniff",
       "access-control-allow-origin": "*",
       "access-control-allow-headers": "Content-Type, Authorization",
-      "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
+      "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
     },
   });
 }
@@ -46,7 +46,7 @@ function corsPreflight() {
     headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-headers": "Content-Type, Authorization",
-      "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
+      "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
       "access-control-max-age": "86400",
     },
   });
@@ -971,10 +971,15 @@ async function handleMediaUpload(request, env) {
     return jsonResponse({ error: "file field required" }, 400);
   }
 
-  const extGuess = (file.name || "bin").split(".").pop() || "bin";
+  let contentType = (file.type || "application/octet-stream").toLowerCase();
+  let name = file.name || "upload.bin";
+  if (contentType.includes("quicktime")) {
+    contentType = "video/quicktime";
+    if (!name.toLowerCase().endsWith(".mov")) name = name.replace(/\.[^.]+$/, "") + ".mov";
+  }
+  const extGuess = (name.split(".").pop() || "bin").toLowerCase();
   const key = `uploads/${user.id}/${Date.now()}-${id().slice(0, 8)}.${extGuess}`;
   const buf = await file.arrayBuffer();
-  // Cloudflare request limit ~100MB; prefer chunked endpoints for larger videos
   if (buf.byteLength > 95 * 1024 * 1024) {
     return jsonResponse({
       error: "File too large for single upload (413). Use chunked upload.",
@@ -982,13 +987,13 @@ async function handleMediaUpload(request, env) {
     }, 413);
   }
   await bucket.put(key, buf, {
-    httpMetadata: { contentType: file.type || "application/octet-stream" },
+    httpMetadata: { contentType },
   });
 
   return jsonResponse({
     key,
     url: `/media/${key}`,
-    content_type: file.type || null,
+    content_type: contentType,
   });
 }
 
@@ -1006,9 +1011,23 @@ async function handleUploadInit(request, env) {
   try {
     body = await request.json();
   } catch (_) {}
-  const fileName = String(body.fileName || body.filename || "video.mp4");
-  const contentType = String(body.contentType || body.mimeType || "video/mp4");
-  const extGuess = fileName.split(".").pop() || "mp4";
+  let fileName = String(body.fileName || body.filename || "video.mp4");
+  let contentType = String(body.contentType || body.mimeType || "video/mp4").toLowerCase();
+  // iPhone often reports video/quicktime for camera roll clips
+  if (contentType.includes("quicktime") || contentType.includes("mov")) {
+    contentType = "video/quicktime";
+    if (!fileName.toLowerCase().endsWith(".mov")) {
+      fileName = fileName.replace(/\.[^.]+$/, "") + ".mov";
+    }
+  } else if (contentType.includes("webm")) {
+    contentType = "video/webm";
+  } else if (contentType.includes("video")) {
+    contentType = contentType.includes("mp4") ? "video/mp4" : contentType;
+    if (!/\.(mp4|m4v|webm|mov)$/i.test(fileName)) {
+      fileName = fileName.replace(/\.[^.]+$/, "") + ".mp4";
+    }
+  }
+  const extGuess = (fileName.split(".").pop() || "mp4").toLowerCase();
   const key = `uploads/${user.id}/${Date.now()}-${id().slice(0, 8)}.${extGuess}`;
 
   const multipart = await bucket.createMultipartUpload(key, {
@@ -1086,17 +1105,94 @@ async function handleUploadComplete(request, env) {
   });
 }
 
+function guessMediaContentType(key, storedType) {
+  const t = (storedType || "").toLowerCase();
+  if (t && t !== "application/octet-stream") return storedType;
+  const lower = (key || "").toLowerCase();
+  if (lower.endsWith(".mp4")) return "video/mp4";
+  if (lower.endsWith(".webm")) return "video/webm";
+  if (lower.endsWith(".mov") || lower.endsWith(".qt")) return "video/quicktime";
+  if (lower.endsWith(".m4v")) return "video/mp4";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  return storedType || "application/octet-stream";
+}
+
+function parseBytesRange(rangeHeader, size) {
+  // bytes=start-end | bytes=start- | bytes=-suffix
+  if (!rangeHeader || !rangeHeader.startsWith("bytes=") || !size) return null;
+  const spec = rangeHeader.slice(6).split(",")[0].trim();
+  const m = /^(\d*)-(\d*)$/.exec(spec);
+  if (!m) return null;
+  let start;
+  let end;
+  if (m[1] === "" && m[2] === "") return null;
+  if (m[1] === "") {
+    // suffix: last N bytes
+    const suffix = Number(m[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === "" ? size - 1 : Number(m[2]);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) {
+    return null;
+  }
+  end = Math.min(end, size - 1);
+  if (start >= size) return null;
+  return { offset: start, length: end - start + 1, start, end };
+}
+
+/** Stream media from R2 with Range support (required for mobile video) */
 async function handleMediaGet(request, env, key) {
   const bucket = env.MEDIA || env.R2 || env.BUCKET;
   if (!bucket) return jsonResponse({ error: "R2 not configured" }, 503);
+
+  // HEAD or GET with optional Range
+  const head = await bucket.head(key);
+  if (!head) return jsonResponse({ error: "Not found" }, 404);
+
+  const size = head.size || 0;
+  const contentType = guessMediaContentType(key, head.httpMetadata?.contentType);
+  const rangeHeader = request.headers.get("range") || request.headers.get("Range");
+  const method = request.method.toUpperCase();
+
+  const baseHeaders = new Headers();
+  baseHeaders.set("access-control-allow-origin", "*");
+  baseHeaders.set("access-control-expose-headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type");
+  baseHeaders.set("accept-ranges", "bytes");
+  baseHeaders.set("cache-control", "public, max-age=86400, immutable");
+  baseHeaders.set("content-type", contentType);
+  if (size) baseHeaders.set("content-length", String(size));
+
+  if (method === "HEAD") {
+    return new Response(null, { status: 200, headers: baseHeaders });
+  }
+
+  const parsed = rangeHeader ? parseBytesRange(rangeHeader, size) : null;
+
+  if (parsed) {
+    const obj = await bucket.get(key, {
+      range: { offset: parsed.offset, length: parsed.length },
+    });
+    if (!obj) return jsonResponse({ error: "Not found" }, 404);
+    const headers = new Headers(baseHeaders);
+    headers.set("content-length", String(parsed.length));
+    headers.set(
+      "content-range",
+      `bytes ${parsed.start}-${parsed.end}/${size}`
+    );
+    return new Response(obj.body, { status: 206, headers });
+  }
+
   const obj = await bucket.get(key);
   if (!obj) return jsonResponse({ error: "Not found" }, 404);
-  const headers = new Headers();
-  headers.set("access-control-allow-origin", "*");
-  headers.set("cache-control", "public, max-age=86400");
-  if (obj.httpMetadata?.contentType) {
-    headers.set("content-type", obj.httpMetadata.contentType);
-  }
+  const headers = new Headers(baseHeaders);
+  if (size) headers.set("content-length", String(size));
   return new Response(obj.body, { status: 200, headers });
 }
 
