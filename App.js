@@ -401,43 +401,31 @@ function ProductCard({ product, onPress }) {
 
 
 
+
 function VideoRow({ product, onPlay, onCreator }) {
   const media = mediaUrl(product);
   const thumb = useVideoThumb(media);
   const views = product.views_count ?? product.view_count ?? 0;
-  const creatorUsername = (
-    product.creator_username ||
-    product.username ||
-    ''
-  ).toString().trim();
-  const creatorDisplay = (
-    product.creator_name ||
-    product.display_name ||
-    creatorUsername ||
-    'Creator'
-  ).toString().trim();
-  const creatorHandle = creatorUsername
-    ? creatorUsername.startsWith('@')
-      ? creatorUsername
-      : `@${creatorUsername}`
-    : '';
-  const creatorPlan = membershipPlan({
-    plus_verified: product.creator_plus_verified ?? product.plus_verified ?? 0,
-    bro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
-    pro_verified: product.creator_bro_verified ?? product.bro_verified ?? 0,
-  });
+  const creatorName =
+    (product.creator_name && String(product.creator_name).trim()) ||
+    (product.display_name && String(product.display_name).trim()) ||
+    (product.creator_username && String(product.creator_username).trim()) ||
+    (product.username && String(product.username).trim()) ||
+    'Creator';
+  const handle =
+    product.creator_username || product.username
+      ? `@${String(product.creator_username || product.username).replace(/^@/, '')}`
+      : '';
 
   const cardRef = React.useRef(null);
   const videoRef = React.useRef(null);
   const [inView, setInView] = React.useState(false);
   const [previewing, setPreviewing] = React.useState(false);
 
-  // Auto muted preview when card is on screen (scroll up/down)
   React.useEffect(() => {
     if (Platform.OS !== 'web' || !media) return undefined;
     const node = cardRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
-
     const obs = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
@@ -454,7 +442,7 @@ function VideoRow({ product, onPlay, onCreator }) {
     const el = videoRef.current;
     if (!el) return;
     let cancelled = false;
-    const run = async () => {
+    (async () => {
       try {
         if (inView) {
           el.muted = true;
@@ -469,31 +457,26 @@ function VideoRow({ product, onPlay, onCreator }) {
       } catch (_) {
         if (!cancelled) setPreviewing(false);
       }
-    };
-    run();
+    })();
     return () => {
       cancelled = true;
     };
   }, [inView, media]);
 
   const openWatchPage = () => {
-    if (videoRef.current) {
-      try {
-        videoRef.current.pause();
-      } catch (_) {}
-    }
+    try {
+      videoRef.current?.pause?.();
+    } catch (_) {}
     onPlay?.(product);
   };
 
   return (
     <View style={styles.videoRow} ref={cardRef}>
-      {/* Tap card → full Watch page */}
       <TouchableOpacity
         activeOpacity={0.95}
         onPress={openWatchPage}
         style={styles.videoRowThumb}
       >
-        {/* Still frame until/while not previewing */}
         {thumb && !previewing ? (
           <Image
             source={{ uri: thumb }}
@@ -501,7 +484,6 @@ function VideoRow({ product, onPlay, onCreator }) {
             resizeMode="cover"
           />
         ) : null}
-
         {media && Platform.OS === 'web' ? (
           <video
             ref={(node) => {
@@ -532,35 +514,27 @@ function VideoRow({ product, onPlay, onCreator }) {
         ) : null}
       </TouchableOpacity>
 
-      {/* Card → creator name + badge → title */}
+      {/* Name line under video — no badge (stable layout) */}
       <TouchableOpacity
         onPress={() =>
           onCreator?.({
             id: product.creator_id,
             username: product.creator_username || product.username,
             display_name: product.creator_name || product.display_name,
-            plus_verified: product.creator_plus_verified,
-            bro_verified: product.creator_bro_verified,
           })
         }
-        style={styles.videoMetaBlock}
-        activeOpacity={0.85}
+        style={{ marginTop: 10, paddingHorizontal: 2 }}
       >
-        <View style={styles.videoCreatorNameRow}>
-          <Text numberOfLines={1} style={styles.videoCreatorNameText}>
-            {creatorDisplay}
-          </Text>
-          {creatorPlan ? <VerifiedBadge plan={creatorPlan} size={15} /> : null}
-          {creatorHandle ? (
-            <Text numberOfLines={1} style={styles.videoDotMeta}>
-              {` ${creatorHandle}`}
-            </Text>
+        <Text numberOfLines={1} style={styles.videoRowMeta}>
+          <Text style={{ color: ORANGE, fontWeight: '800' }}>{creatorName}</Text>
+          {handle ? (
+            <Text style={{ color: MUTED }}>{`  ${handle}`}</Text>
           ) : null}
-          <Text style={styles.videoDotMeta}>{` · ${views} views`}</Text>
-        </View>
+          <Text style={{ color: MUTED }}>{`  ·  ${views} views`}</Text>
+        </Text>
       </TouchableOpacity>
 
-      <TouchableOpacity onPress={openWatchPage} style={styles.videoMetaBlock}>
+      <TouchableOpacity onPress={openWatchPage}>
         <Text numberOfLines={2} style={styles.videoRowTitle}>
           {product.title || 'Untitled'}
         </Text>
@@ -1292,7 +1266,22 @@ export default function App() {
 
             <TouchableOpacity
               style={styles.menuRow}
-              onPress={() => go('Account', '/account')}
+              onPress={() => {
+                setMenuOpen(false);
+                if (typeof refreshWallet === 'function') refreshWallet();
+                go('Wallet', '/wallet');
+              }}
+            >
+              <Icon name="wallet-outline" size={20} color={ORANGE} />
+              <Text style={styles.menuRowText}>Wallet</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.menuRow}
+              onPress={() => {
+                setMenuOpen(false);
+                go('Account', '/account');
+              }}
             >
               <Icon name="settings-outline" size={20} color={TEXT} />
               <Text style={styles.menuRowText}>Settings</Text>
@@ -2435,6 +2424,104 @@ export default function App() {
     );
   };
 
+
+  const copyText = async (label, value) => {
+    if (!value) return;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(String(value));
+        Alert.alert('Copied', `${label} copied`);
+      } else {
+        Alert.alert(label, String(value));
+      }
+    } catch (_) {
+      Alert.alert(label, String(value));
+    }
+  };
+
+  const renderWallet = () => {
+    if (!user) {
+      return (
+        <View style={styles.page}>
+          <Text style={styles.pageTitle}>Wallet</Text>
+          <PrimaryButton title="Log in" onPress={() => openAuth('login')} />
+        </View>
+      );
+    }
+    const bal = Number(myWallet?.balance_usd ?? myWallet?.balance ?? 0);
+    const deposit = myWallet?.deposit_addresses || {};
+    const chains = ['SOL', 'ETH', 'BTC', 'USDC', 'USDT'];
+    return (
+      <View style={styles.page}>
+        <Text style={styles.pageTitle}>Wallet</Text>
+        <Text style={styles.pageSubtitle}>
+          Deposit from any exchange to your addresses. Spend balance on products,
+          bundles, PLUS and PRO. Sales credit 80% to creators, 20% to platform.
+        </Text>
+
+        <View style={styles.accountCard}>
+          <Text style={styles.dashLabel}>Available balance</Text>
+          <Text style={[styles.accountName, { marginTop: 4 }]}>
+            {formatPrice(bal)}
+          </Text>
+          <OutlineButton
+            title="Refresh balance"
+            onPress={refreshWallet}
+            style={{ marginTop: 14, width: '100%' }}
+          />
+        </View>
+
+        <Text style={[styles.sectionTitle, { marginTop: 22 }]}>
+          Deposit addresses
+        </Text>
+        <Text style={styles.dashHint}>
+          Tap Copy, then send crypto from your external wallet. Balance updates
+          after deposit is confirmed on the network (monitoring can be enabled
+          next).
+        </Text>
+        {chains.map((c) => {
+          const a =
+            deposit[c] ||
+            myWallet?.[c] ||
+            (c === 'SOL'
+              ? myWallet?.sol_address || myWallet?.address || myWallet?.wallet_address
+              : null);
+          if (!a) return null;
+          return (
+            <View key={c} style={styles.walletAddrCard}>
+              <Text style={styles.dashLabel}>{c}</Text>
+              <Text selectable style={styles.addressText}>
+                {a}
+              </Text>
+              <PrimaryButton
+                title={`Copy ${c}`}
+                onPress={() => copyText(c, a)}
+                style={{ marginTop: 10, height: 40 }}
+              />
+            </View>
+          );
+        })}
+
+        <View style={[styles.accountCard, { marginTop: 20, alignItems: 'flex-start' }]}>
+          <Text style={styles.sectionTitle}>Security note</Text>
+          <Text style={[styles.emptyText, { marginTop: 8 }]}>
+            PornhubX uses custodial deposit addresses for in-app balance. A
+            recoverable seed phrase for on-chain key control is not exposed in
+            the app (that would risk theft if stored in the database). For
+            self-custody withdrawals, connect a real custody provider in a later
+            phase.
+          </Text>
+        </View>
+
+        <PrimaryButton
+          title="Membership (PLUS / PRO)"
+          onPress={() => go('Membership', '/membership')}
+          style={{ marginTop: 20 }}
+        />
+      </View>
+    );
+  };
+
   const renderScreen = () => {
     switch (screen) {
       case 'Home':
@@ -2469,6 +2556,8 @@ export default function App() {
         return renderDashboard();
       case 'Membership':
         return renderMembership();
+      case 'Wallet':
+        return renderWallet();
       case 'Verification':
         return renderVerification();
       case 'Search':
