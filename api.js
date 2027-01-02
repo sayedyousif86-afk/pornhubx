@@ -180,8 +180,18 @@ export const api = {
     const token = getAuthToken();
     const res = await fetch(uri);
     const blob = await res.blob();
+    // reassignable for extension fix below
+    fileName = fileName || 'upload.bin';
     const type = blob.type || mimeType || 'application/octet-stream';
     const size = blob.size || 0;
+    // Prefer real MIME for iPhone .mov / quicktime so R2 stores correct type
+    if (type.includes('quicktime') || type.includes('mov')) {
+      fileName = (fileName || 'video').replace(/\.[^.]+$/, '') + '.mov';
+    } else if (type.includes('webm')) {
+      fileName = (fileName || 'video').replace(/\.[^.]+$/, '') + '.webm';
+    } else if (type.includes('mp4') || type.includes('m4v')) {
+      fileName = (fileName || 'video').replace(/\.[^.]+$/, '') + '.mp4';
+    }
     const CHUNK = 5 * 1024 * 1024; // 5MB parts — under CF limits
     const report = (n) => {
       try {
