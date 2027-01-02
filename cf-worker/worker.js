@@ -934,17 +934,29 @@ async function handleSubscribe(request, env) {
 }
 
 
-async function handleMediaUpload(request, env) {
-  const user = await requireUser(request, env);
-  if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-  if (user.role !== "creator" && user.role !== "admin") {
-    return jsonResponse({ error: "Creator account required" }, 403);
-  }
+function getMediaBucket(env) {
+  return env.MEDIA || env.R2 || env.BUCKET || null;
+}
 
-  const bucket = env.MEDIA || env.R2 || env.BUCKET;
+async function requireCreator(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return { error: jsonResponse({ error: "Unauthorized" }, 401) };
+  if (user.role !== "creator" && user.role !== "admin") {
+    return { error: jsonResponse({ error: "Creator account required" }, 403) };
+  }
+  return { user };
+}
+
+/** Small single-shot upload (kept for tiny files) */
+async function handleMediaUpload(request, env) {
+  const auth = await requireCreator(request, env);
+  if (auth.error) return auth.error;
+  const user = auth.user;
+
+  const bucket = getMediaBucket(env);
   if (!bucket) {
     return jsonResponse({
-      error: "R2 not configured. Add MEDIA (or R2) bucket binding in wrangler, then redeploy.",
+      error: "R2 not configured. Add MEDIA bucket binding in wrangler, then redeploy.",
     }, 503);
   }
 
@@ -962,16 +974,115 @@ async function handleMediaUpload(request, env) {
   const extGuess = (file.name || "bin").split(".").pop() || "bin";
   const key = `uploads/${user.id}/${Date.now()}-${id().slice(0, 8)}.${extGuess}`;
   const buf = await file.arrayBuffer();
+  // Cloudflare request limit ~100MB; prefer chunked endpoints for larger videos
+  if (buf.byteLength > 95 * 1024 * 1024) {
+    return jsonResponse({
+      error: "File too large for single upload (413). Use chunked upload.",
+      code: "USE_CHUNKED",
+    }, 413);
+  }
   await bucket.put(key, buf, {
-    httpMetadata: {
-      contentType: file.type || "application/octet-stream",
-    },
+    httpMetadata: { contentType: file.type || "application/octet-stream" },
   });
 
   return jsonResponse({
     key,
     url: `/media/${key}`,
     content_type: file.type || null,
+  });
+}
+
+/** Start R2 multipart upload — avoids 413 on large videos */
+async function handleUploadInit(request, env) {
+  const auth = await requireCreator(request, env);
+  if (auth.error) return auth.error;
+  const user = auth.user;
+  const bucket = getMediaBucket(env);
+  if (!bucket) {
+    return jsonResponse({ error: "R2 not configured (MEDIA binding)." }, 503);
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+  const fileName = String(body.fileName || body.filename || "video.mp4");
+  const contentType = String(body.contentType || body.mimeType || "video/mp4");
+  const extGuess = fileName.split(".").pop() || "mp4";
+  const key = `uploads/${user.id}/${Date.now()}-${id().slice(0, 8)}.${extGuess}`;
+
+  const multipart = await bucket.createMultipartUpload(key, {
+    httpMetadata: { contentType },
+  });
+
+  return jsonResponse({
+    key,
+    uploadId: multipart.uploadId,
+    content_type: contentType,
+  });
+}
+
+/** Upload one part (keep each part under ~8MB to stay under edge limits) */
+async function handleUploadPart(request, env) {
+  const auth = await requireCreator(request, env);
+  if (auth.error) return auth.error;
+  const bucket = getMediaBucket(env);
+  if (!bucket) return jsonResponse({ error: "R2 not configured" }, 503);
+
+  const url = new URL(request.url);
+  const key = url.searchParams.get("key");
+  const uploadId = url.searchParams.get("uploadId");
+  const partNumber = Number(url.searchParams.get("partNumber") || "0");
+  if (!key || !uploadId || !Number.isFinite(partNumber) || partNumber < 1) {
+    return jsonResponse({ error: "key, uploadId, partNumber required" }, 400);
+  }
+
+  const buf = await request.arrayBuffer();
+  if (!buf || buf.byteLength === 0) {
+    return jsonResponse({ error: "Empty part body" }, 400);
+  }
+
+  const multipart = bucket.resumeMultipartUpload(key, uploadId);
+  const part = await multipart.uploadPart(partNumber, buf);
+  return jsonResponse({
+    etag: part.etag,
+    partNumber,
+  });
+}
+
+/** Complete multipart upload */
+async function handleUploadComplete(request, env) {
+  const auth = await requireCreator(request, env);
+  if (auth.error) return auth.error;
+  const bucket = getMediaBucket(env);
+  if (!bucket) return jsonResponse({ error: "R2 not configured" }, 503);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (_) {
+    return jsonResponse({ error: "Invalid JSON" }, 400);
+  }
+  const key = String(body.key || "");
+  const uploadId = String(body.uploadId || "");
+  const parts = Array.isArray(body.parts) ? body.parts : [];
+  if (!key || !uploadId || !parts.length) {
+    return jsonResponse({ error: "key, uploadId, parts required" }, 400);
+  }
+
+  const multipart = bucket.resumeMultipartUpload(key, uploadId);
+  const normalized = parts
+    .map((p) => ({
+      partNumber: Number(p.partNumber),
+      etag: String(p.etag),
+    }))
+    .sort((a, b) => a.partNumber - b.partNumber);
+
+  await multipart.complete(normalized);
+  return jsonResponse({
+    key,
+    url: `/media/${key}`,
+    content_type: body.contentType || null,
   });
 }
 
@@ -1028,6 +1139,15 @@ export default {
       if (url.pathname.startsWith("/api/products/") && method === "DELETE") {
         const productId = decodeURIComponent(url.pathname.replace("/api/products/", "").replace(/\/$/, ""));
         return handleDeleteProduct(request, env, productId);
+      }
+      if ((url.pathname === "/api/upload/init" || url.pathname === "/api/upload/init/") && method === "POST") {
+        return handleUploadInit(request, env);
+      }
+      if ((url.pathname === "/api/upload/part" || url.pathname === "/api/upload/part/") && method === "PUT") {
+        return handleUploadPart(request, env);
+      }
+      if ((url.pathname === "/api/upload/complete" || url.pathname === "/api/upload/complete/") && method === "POST") {
+        return handleUploadComplete(request, env);
       }
       if ((url.pathname === "/api/upload" || url.pathname === "/api/upload/") && method === "POST") {
         return handleMediaUpload(request, env);
