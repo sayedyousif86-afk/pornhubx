@@ -282,6 +282,17 @@ export const api = {
     });
   },
 
+  getMyPurchases() {
+    return apiRequest('/api/purchases');
+  },
+
+  confirmPurchase({ purchase_id, tx_hash }) {
+    return apiRequest('/api/purchases/confirm', {
+      method: 'POST',
+      body: { purchase_id, tx_hash },
+    });
+  },
+
   subscribe(creatorId) {
     return apiRequest('/api/subscribe', {
       method: 'POST',
